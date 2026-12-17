@@ -30,12 +30,12 @@ export function Field(props: {
   )
 }
 
-export function limitsCell(plan: PlanLimits): ReactNode {
+export function limitsCell(plan: PlanLimits, t: (key: string) => string): ReactNode {
   return (
     <>
-      {plan.monthlyUsd === 'unlimited' ? '∞' : `$${plan.monthlyUsd}`}/mo
+      {plan.monthlyUsd === 'unlimited' ? '∞' : `$${plan.monthlyUsd}`}{t('perMonthShort')}
       <br />
-      {formatRequests(plan.fiveHour)}/{formatRequests(plan.weekly)}/{formatRequests(plan.monthly)} req
+      {formatRequests(plan.fiveHour)}/{formatRequests(plan.weekly)}/{formatRequests(plan.monthly)} {t('requestsShort')}
     </>
   )
 }

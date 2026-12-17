@@ -107,7 +107,7 @@ graph LR
 - **Quota fallback**: choose a free model in Settings → OpenCode; a Go quota rejection retries once through Console/Zen.
 - **Sticky account**: the last successful account is preferred for the same conversation and survives restarts via a local `sticky.json` (hashed session ids and key fingerprints only); explicit model rules and pinned accounts win.
 - **Routing trace** in the quota panel and per-account heatmap filter.
-- **One-click plugin update** in Settings → OpenCode: current/latest version, an update badge, and an **Update now** button that installs the exact npm version through the DSH CLI and asks for a restart. The host endpoint is `GET/POST /dsh-opencode/update`.
+- **One-click plugin update** in Settings → OpenCode: current/latest version, an update badge, and an **Update now** button that installs the exact npm version through the DSH CLI and asks for a restart. The host endpoint is `GET/POST /dsh-opencode/update`; the POST is loopback-only (a LAN Web profile shows the local-only hint).
 - **Plan-aware Go picker**: hides models outside the Go table unless turned off; descriptions carry `Go`, `Console` or `FREE`.
 - **Request-wide image budget** (newest images win, oldest become an omitted placeholder) and **object-root tool-schema normalization** for MCP/third-party tools.
 - **Usage analytics dashboard** in the quota panel: KPI cards (requests, tokens, success, input/output, reasoning, cache, TTFT, latency, errors), a 7/30/90 selector, and Models / Days / Sessions tables. Success and error cards show `—`: the local projection does not expose failed attempts or reasoning tokens.
@@ -151,7 +151,7 @@ Restart dsh (or DSH Desktop), then pick **OpenCode (plugin)** or **OpenCode Go (
 
 ## Verified in DSH Desktop
 
-Tested against DSH **0.2.2-rc.1** (all 0.2.2 releases are admitted by the compatibility range) and regression-tested on **0.2.1-rc.2/rc.4**: both routes activate, model discovery returns the live catalog, and a real chat request against the first catalog model returns `OK`.
+Compatibility metadata admits DSH **0.2.1-rc.2–0.2.1-rc.5**, **0.2.2**, **0.2.3-alpha.2** and **0.3.0-rc.1** in `dsh.compatibility.dsh`, `dsh.compatibility.dshReleases`, `engines.dsh` and all peer ranges. Historical Desktop verification below was captured on **0.2.2-rc.1** and regression-tested on **0.2.1-rc.2/rc.4**: both routes activate, model discovery returns the live catalog, and a real chat request against the first catalog model returns `OK`.
 
 The historical Desktop verification below was captured on 0.2.1-rc.4 (and retained rc.2/rc.3 compatibility):
 
@@ -261,7 +261,7 @@ The **Plugin update** card in Settings → OpenCode calls `GET /dsh-opencode/upd
 dsh plugin --profile <profile> add --registry=https://registry.npmjs.org/ @goodandready/dsh-opencode-provider@<exact-version>
 ```
 
-The update is blocked while another update is running, never uses `--force`, and never installs from a worktree or a `file:` path. The card reports that DSH must be restarted after a successful install. If the runtime does not expose the CLI entry, the card says that automatic update is unavailable and points to the DSH plugin manager; the status check still works.
+The update is blocked while another update is running, never uses `--force`, and never installs from a worktree or a `file:` path. The POST is accepted only from a loopback same-origin browser (and still requires the admin token when one is configured); on a LAN Web profile the card shows that automatic update is unavailable there. The card reports that DSH must be restarted after a successful install. If the runtime does not expose the CLI entry, the card says that automatic update is unavailable and points to the DSH plugin manager; the status check still works.
 
 ## Visual verification
 
@@ -320,7 +320,7 @@ GitHub Actions runs `npm run check` and `npm pack` on push/PR (`.github/workflow
 - `opencode-direct` (Console) billing shows no per-model allowance; the Go route is the primary target.
 - The anonymous free lane (`Bearer public` + CLI impersonation) is not implemented. A keyless `big-pickle` probe on 2026-11-05 returned HTTP 429 `FreeUsageLimitError`; use the keyed Console/Zen route for free models.
 - The UI requires a web profile (the Host needs `ctx.webServer`); the TUI keeps the `/opencode` command and the model routes.
-- Same-origin checks are CSRF protection, not authentication. Set an owner admin token in the profile config (`adminToken`) or `OPENCODE_ADMIN_TOKEN`; every `/dsh-opencode/*` route then requires `x-opencode-token` or `Authorization: Bearer`. The settings UI asks for the token once and keeps it in this browser. Without a token, direct loopback clients work and non-loopback clients (or proxied requests with forwarded headers) receive 401.
+- Same-origin checks are CSRF protection, not authentication. Set an owner admin token in the profile config (`adminToken`) or `OPENCODE_ADMIN_TOKEN`; every `/dsh-opencode/*` route then requires `x-opencode-token` or `Authorization: Bearer`. The settings UI asks for the token once and keeps it in this browser. Without a token, direct loopback clients work and non-loopback clients (or proxied requests with forwarded headers) receive 401. The updater POST (`/update`) stays loopback-only even with an admin token; LAN profiles get the local-only message in the update card.
 - `npm audit` still reports `zod < 4.6.6` (GHSA-mrhx-c7xc-m3w5) because every `@deepseek-ai/dsh-*` 0.2.2-rc.1 package pins `zod` 4.4.3. No DSH 0.2.2 release with 4.6.6 exists yet; this plugin does not bundle zod and no forced override is used. Re-audit after the upstream DSH update.
 
 ## Security

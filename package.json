@@ -1,6 +1,6 @@
 {
   "name": "@goodandready/dsh-opencode-provider",
-  "version": "0.5.46",
+  "version": "0.5.52",
   "description": "OpenCode / OpenCode Go LLM provider plugin for DeepSeek Harness (dsh).",
   "license": "MIT",
   "type": "module",
@@ -58,25 +58,28 @@
         "0.2.1-rc.3": "compatible",
         "0.2.1-rc.4": "compatible",
         "0.2.1-rc.5": "compatible",
-        "0.2.2-rc.1": "compatible"
+        "0.2.2-rc.1": "compatible",
+        "0.2.3-alpha.2": "compatible",
+        "0.3.0-rc.1": "compatible"
       },
-      "dsh": ">=0.2.1-rc.2 <0.2.3-0"
+      "dsh": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.2.4-0 || >=0.3.0-0 <0.4.0-0"
     }
   },
   "engines": {
     "node": ">=22",
-    "dsh": ">=0.2.1-rc.2 <0.2.3-0"
+    "dsh": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.2.4-0 || >=0.3.0-0 <0.4.0-0"
   },
   "scripts": {
     "build": "tsdown",
     "prepare": "tsdown 1>&2",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test \"tests/*.test.ts\" \"tests/*.test.tsx\"",
-    "check": "npm run typecheck && npm test && npm run build && node scripts/smoke-client.mjs && npm run pack:check",
+    "check": "npm run typecheck && npm run budget && npm test && npm run build && node scripts/smoke-client.mjs && npm run pack:check",
     "release": "npm run check && npm pack --pack-destination /tmp",
     "sync:models": "node scripts/sync-models.mjs",
     "test:engine": "node scripts/test-engines.mjs",
-    "pack:check": "node scripts/pack-check.mjs"
+    "pack:check": "node scripts/pack-check.mjs",
+    "budget": "node scripts/line-budget.mjs"
   },
   "keywords": [
     "dsh",
@@ -88,17 +91,17 @@
   ],
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.0.5 <5",
-    "@deepseek-ai/dsh-attachment": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0",
-    "@deepseek-ai/dsh-client-locale": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0",
-    "@deepseek-ai/dsh-client-ui-renderer": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0",
-    "@deepseek-ai/dsh-client-ui-settings": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0",
-    "@deepseek-ai/dsh-client-ui-slots": ">=0.2.1-rc.2 <0.2.3-0",
-    "@deepseek-ai/dsh-commands": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0",
-    "@deepseek-ai/dsh-credentials": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0",
-    "@deepseek-ai/dsh-host-webserver": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0",
-    "@deepseek-ai/dsh-launch-environment": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0",
-    "@deepseek-ai/dsh-llm": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0",
-    "@deepseek-ai/dsh-settings": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0",
+    "@deepseek-ai/dsh-attachment": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.2.4-0 || >=0.3.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-client-locale": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.2.4-0 || >=0.3.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-client-ui-renderer": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.2.4-0 || >=0.3.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-client-ui-settings": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.2.4-0 || >=0.3.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-client-ui-slots": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.2.4-0 || >=0.3.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-commands": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.2.4-0 || >=0.3.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-credentials": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.2.4-0 || >=0.3.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-host-webserver": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.2.4-0 || >=0.3.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-launch-environment": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.2.4-0 || >=0.3.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.2.4-0 || >=0.3.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-settings": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.2.4-0 || >=0.3.0-0 <0.4.0-0",
     "@deepseek-ai/schemastery": ">=3.18.5 <4",
     "react": "^18.2.0"
   },

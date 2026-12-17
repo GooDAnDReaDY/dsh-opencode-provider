@@ -93,3 +93,21 @@ export function publicConfig(config: ResolvedConfig): PublicConfig {
     userAgent: config.userAgent,
   }
 }
+
+/** Route paths registered by applyRoutes, mirrored in docs/openapi.yaml. */
+export const HOST_ROUTE_PATHS = [
+  '/dsh-opencode/state',
+  '/dsh-opencode/notices',
+  '/dsh-opencode/health',
+  '/dsh-opencode/analytics',
+  '/dsh-opencode/config',
+  '/dsh-opencode/key',
+  '/dsh-opencode/key/clear',
+  '/dsh-opencode/proxy-password',
+  '/dsh-opencode/proxy-password/clear',
+  '/dsh-opencode/auth-import',
+  '/dsh-opencode/refresh',
+  '/dsh-opencode/accounts/check',
+  '/dsh-opencode/models/refresh',
+  '/dsh-opencode/test',
+] as const

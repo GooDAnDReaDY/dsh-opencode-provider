@@ -3,6 +3,12 @@ import type { ReactNode } from 'react'
 
 import { fetchUpdate, installUpdate, type UpdateStatus } from './api.ts'
 
+function updateAllowedHere(): boolean {
+  if (typeof window === 'undefined') return true
+  const hostname = window.location.hostname.toLowerCase()
+  return hostname === 'localhost' || hostname === '::1' || /^127\./.test(hostname)
+}
+
 export function PluginUpdateCard(props: { t: (key: string) => string }): ReactNode {
   const { t } = props
   const [status, setStatus] = useState<UpdateStatus | null>(null)
@@ -60,16 +66,18 @@ export function PluginUpdateCard(props: { t: (key: string) => string }): ReactNo
             <span className="oc-badge">{t('currentVersion')}: {status.currentVersion}</span>
             <span className="oc-badge">{t('latestVersion')}: {status.latestVersion ?? '—'}</span>
           </div>
-          {status.canAutoUpdate ? (
-            <button
-              type="button"
-              className="oc-button"
-              disabled={busy || !status.updateAvailable || status.updatedVersion !== undefined}
-              onClick={update}
-            >
-              {busy ? t('updating') : t('updateNow')}
-            </button>
-          ) : <p className="oc-hint">{t('updateUnavailable')}</p>}
+          {!updateAllowedHere()
+            ? <p className="oc-hint">{t('updateLocalOnly')}</p>
+            : status.canAutoUpdate ? (
+              <button
+                type="button"
+                className="oc-button"
+                disabled={busy || !status.updateAvailable || status.updatedVersion !== undefined}
+                onClick={update}
+              >
+                {busy ? t('updating') : t('updateNow')}
+              </button>
+            ) : <p className="oc-hint">{t('updateUnavailable')}</p>}
         </>
       )}
       {notice === null ? null : <div className="oc-notice">{notice}</div>}

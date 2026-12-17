@@ -4,7 +4,7 @@ import test from 'node:test'
 import { resolveConfig } from '../src/config.ts'
 import { createUsageReader } from '../src/usage.ts'
 
-const config = resolveConfig({ usageUrl: 'https://usage.test', userAgent: 'test' })
+const config = resolveConfig({ usageUrl: 'https://usage.test', allowCustomEndpoints: true, userAgent: 'test' })
 
 test('reads usage per key and caches each key separately', async () => {
   const calls: string[] = []

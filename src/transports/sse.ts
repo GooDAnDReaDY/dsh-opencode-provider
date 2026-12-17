@@ -1,3 +1,4 @@
+import { bestEffort } from '../best-effort.js'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 
 export const MAX_SSE_EVENT_BYTES = 4 * 1024 * 1024
@@ -18,14 +19,14 @@ async function readWithIdleTimeout(
       action()
     }
     const timer = setTimeout(() => {
-      reader.cancel().catch(/* bestEffort: idle timeout cancel */ () => {})
+      reader.cancel().catch((error) => bestEffort('sse-cancel', error))
       finish(() => reject(new LlmError(
         `OpenCode stream went idle for ${idleTimeoutMs}ms`,
         'TIMEOUT',
       )))
     }, idleTimeoutMs)
     const onAbort = () => {
-      reader.cancel().catch(/* bestEffort: abort cancel */ () => {})
+      reader.cancel().catch((error) => bestEffort('sse-cancel', error))
       finish(() => reject(signal?.reason ?? new DOMException('aborted', 'AbortError')))
     }
     signal?.addEventListener('abort', onAbort, { once: true })
@@ -89,7 +90,7 @@ export async function* sseData(
       if (data !== '') yield data
     }
   } finally {
-    if (!completed) await reader.cancel().catch(/* bestEffort: stream incomplete */ () => {})
+    if (!completed) await reader.cancel().catch((error) => bestEffort('sse-cancel', error))
     reader.releaseLock()
   }
 }
@@ -139,7 +140,7 @@ export async function* sseEvents(
       if (data.length > 0) yield { event, data: data.join('\n') }
     }
   } finally {
-    if (!completed) await reader.cancel().catch(/* bestEffort: stream incomplete */ () => {})
+    if (!completed) await reader.cancel().catch((error) => bestEffort('sse-cancel', error))
     reader.releaseLock()
   }
 }

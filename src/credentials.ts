@@ -1,3 +1,4 @@
+import { bestEffort } from './best-effort.js'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -66,7 +67,7 @@ async function resolveRef(
         return { key: hit.value.trim(), source: hit.source ?? refName }
       }
     } catch (error) {
-      void error
+      bestEffort('credentials-reference', error)
       // An invalid reference name is a configuration problem, not a storage miss.
     }
   }

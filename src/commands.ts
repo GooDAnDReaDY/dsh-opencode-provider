@@ -60,9 +60,18 @@ function relative(until: number): string {
   return `${Math.max(1, Math.round(delta / 60_000))}m`
 }
 
+function listingProvider(config: ResolvedConfig): string {
+  return config.goEnabled ? GO_PROVIDER : CONSOLE_PROVIDER
+}
+
 async function accountsText(deps: CommandDeps, copy: CommandCopy): Promise<string> {
   const lines: string[] = []
-  for (const provider of [GO_PROVIDER, CONSOLE_PROVIDER] as const) {
+  const config = deps.config()
+  const providers = [
+    ...(config.goEnabled ? [GO_PROVIDER] : []),
+    ...(config.consoleEnabled ? [CONSOLE_PROVIDER] : []),
+  ]
+  for (const provider of providers) {
     let keys: readonly ResolvedKey[]
     try {
       keys = await deps.pool.resolveAll(provider)
@@ -100,7 +109,7 @@ function rulesText(deps: CommandDeps, copy: CommandCopy): string {
 async function modelsText(deps: CommandDeps, copy: CommandCopy): Promise<string> {
   const config = deps.config()
   try {
-    const models = await deps.adapter.listModels(GO_PROVIDER, { unfiltered: true })
+    const models = await deps.adapter.listModels(listingProvider(config), { unfiltered: true })
     if (models.length === 0) return copy.noModels
     return models.map((model) => {
       const meta = effectiveModel(model.id, config)
@@ -119,12 +128,17 @@ async function modelsText(deps: CommandDeps, copy: CommandCopy): Promise<string>
   }
 }
 
-async function testText(deps: CommandDeps, model: string, copy: CommandCopy): Promise<{ ok: boolean; text: string }> {
+async function testText(
+  deps: CommandDeps,
+  model: string,
+  provider: string,
+  copy: CommandCopy,
+): Promise<{ ok: boolean; text: string }> {
   const started = Date.now()
   let text = ''
   try {
     for await (const chunk of deps.adapter.stream({
-      provider: GO_PROVIDER,
+      provider,
       model,
       messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply with exactly OK.' }] }],
       maxTokens: 16,
@@ -172,6 +186,9 @@ export function applyCommands(ctx: Context, deps: CommandDeps): void {
         case 'status':
           return { kind: 'success', text: await statusText(deps, copy) }
         case 'usage': {
+          if (!deps.config().goEnabled) {
+            return { kind: 'error', text: `${copy.quotaUnavailable}: Go route disabled` }
+          }
           const usage = await deps.usage(GO_PROVIDER)
           if (usage?.report === undefined) {
             return { kind: 'error', text: `${copy.quotaUnavailable}: ${usage?.error ?? 'no report'}` }
@@ -191,13 +208,14 @@ export function applyCommands(ctx: Context, deps: CommandDeps): void {
         case 'rules':
           return { kind: 'success', text: rulesText(deps, copy) }
         case 'test': {
+          const provider = listingProvider(deps.config())
           let model = arg
           if (model === '') {
-            const models = await deps.adapter.listModels(GO_PROVIDER, { unfiltered: true }).catch(() => [])
+            const models = await deps.adapter.listModels(provider, { unfiltered: true }).catch(() => [])
             model = models[0]?.id ?? ''
           }
           if (model === '') return { kind: 'error', text: copy.noModels }
-          const result = await testText(deps, model, copy)
+          const result = await testText(deps, model, provider, copy)
           return result.ok
             ? { kind: 'success', text: result.text }
             : { kind: 'error', text: result.text }

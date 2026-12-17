@@ -1,4 +1,5 @@
 import z from '@deepseek-ai/schemastery'
+import { sanitizeEndpoint } from './endpoint-policy.ts'
 import { normalizeProxyUrl, normalizeProxyUsername } from './proxy.ts'
 
 export const NS = 'llm-opencode'
@@ -8,7 +9,7 @@ export const DEFAULT_GO_API_BASE = 'https://opencode.ai/inference/go'
 export const DEFAULT_GO_ZEN_BASE = 'https://opencode.ai/zen/go/v1'
 export const DEFAULT_USAGE_URL = 'https://opencode.ai/zen/go/v1/usage'
 export const DEFAULT_AUTH_ENTRY = 'opencode-go'
-export const DEFAULT_USER_AGENT = 'dsh-opencode-provider/0.5.46'
+export const DEFAULT_USER_AGENT = 'dsh-opencode-provider/0.5.52'
 export const DEFAULT_MAX_TOOLS = 128
 export const DEFAULT_CONTEXT_WINDOW = 262_144
 export const DEFAULT_MAX_TOKENS = 32_768
@@ -315,17 +316,18 @@ function modelAccountRuleList(value: unknown): ModelAccountRule[] {
 /** Normalize a raw config (possibly bypassing schemastery) into request facts. */
 export function resolveConfig(config: Config): ResolvedConfig {
   const apiKey = typeof config.apiKey === 'string' && config.apiKey.trim() !== '' ? config.apiKey.trim() : undefined
+  const allowCustomEndpoints = config.allowCustomEndpoints === true
   return {
     apiKeyEnv: typeof config.apiKeyEnv === 'string' && config.apiKeyEnv.trim() !== ''
       ? config.apiKeyEnv.trim()
       : DEFAULT_API_KEY_ENV,
     ...(apiKey === undefined ? {} : { apiKey }),
     adminToken: typeof config.adminToken === 'string' ? config.adminToken.trim() : '',
-    apiBase: typeof config.apiBase === 'string' && config.apiBase !== '' ? config.apiBase : DEFAULT_API_BASE,
-    goApiBase: typeof config.goApiBase === 'string' && config.goApiBase !== '' ? config.goApiBase : DEFAULT_GO_API_BASE,
-    goZenBase: typeof config.goZenBase === 'string' && config.goZenBase !== '' ? config.goZenBase : DEFAULT_GO_ZEN_BASE,
-    usageUrl: typeof config.usageUrl === 'string' && config.usageUrl !== '' ? config.usageUrl : DEFAULT_USAGE_URL,
-    allowCustomEndpoints: config.allowCustomEndpoints === true,
+    apiBase: sanitizeEndpoint(typeof config.apiBase === 'string' ? config.apiBase : '', allowCustomEndpoints, DEFAULT_API_BASE),
+    goApiBase: sanitizeEndpoint(typeof config.goApiBase === 'string' ? config.goApiBase : '', allowCustomEndpoints, DEFAULT_GO_API_BASE),
+    goZenBase: sanitizeEndpoint(typeof config.goZenBase === 'string' ? config.goZenBase : '', allowCustomEndpoints, DEFAULT_GO_ZEN_BASE),
+    usageUrl: sanitizeEndpoint(typeof config.usageUrl === 'string' ? config.usageUrl : '', allowCustomEndpoints, DEFAULT_USAGE_URL),
+    allowCustomEndpoints,
     openCodeAuthEntry: typeof config.openCodeAuthEntry === 'string' && config.openCodeAuthEntry !== ''
       ? config.openCodeAuthEntry
       : DEFAULT_AUTH_ENTRY,

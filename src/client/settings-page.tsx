@@ -24,33 +24,12 @@ import { CONFIG_CHANGED_EVENT } from './events.ts'
 import { draftOf, mergeDraft, patchOf, safeSame, type Draft } from './settings-draft.ts'
 import { Field, accountMark, limitsCell, usageChip } from './settings-widgets.tsx'
 import { PluginUpdateCard } from './update-card.tsx'
+import { AccountsCard, AdvancedCard, SidebarCard } from './settings-sections.tsx'
+import { ageText, keyStatusClass, keyStatusLabel } from './settings-labels.ts'
 import { authRefForEntry } from './auth-ref.ts'
 import { setAdminToken } from './admin-token.ts'
-import { GO_PROVIDER } from '../provider-ids.ts'
+import { CONSOLE_PROVIDER, GO_PROVIDER } from '../provider-ids.ts'
 import { describeLimitsFull, formatRequests } from '../subscription-limits.ts'
-
-function keyStatusLabel(status: KeyStatus, t: (key: string) => string): string {
-  if (status === 'ok') return t('keyStatusOk')
-  if (status === 'expired') return t('keyStatusExpired')
-  if (status === 'invalid') return t('keyStatusInvalid')
-  if (status === 'missing') return t('keyStatusMissing')
-  if (status === 'unavailable') return t('keyStatusUnavailable')
-  return t('keyStatusUnchecked')
-}
-
-function keyStatusClass(status: KeyStatus): string {
-  if (status === 'ok') return 'oc-badge-ok'
-  if (status === 'expired' || status === 'invalid') return 'oc-badge-bad'
-  return 'oc-badge-warn'
-}
-
-function ageText(at: number | undefined): string {
-  if (at === undefined) return ''
-  const minutes = Math.max(0, Math.round((Date.now() - at) / 60_000))
-  if (minutes < 1) return 'now'
-  if (minutes < 60) return `${minutes}m`
-  return `${Math.round(minutes / 60)}h`
-}
 
 export function OpenCodeSettingsPage(props: { t: (key: string) => string; close?: () => void }): ReactNode {
   const { t } = props
@@ -402,6 +381,12 @@ export function OpenCodeSettingsPage(props: { t: (key: string) => string; close?
     )
   }
 
+  const accountsScope = {
+    t, draft, update, state, setNotice, setError, accountMark, usageChip,
+    keyDrafts, setKeyDrafts, dragFrom, setDragFrom,
+    saveKey, load, checking, checkKey, setPendingCleanup, importing, importAllAuth, refresh,
+  }
+
   return (
     <div className="oc-page">
       <div className="oc-head">
@@ -521,7 +506,7 @@ export function OpenCodeSettingsPage(props: { t: (key: string) => string; close?
             onClick={() => {
               setTesting(true)
               setTestResult(null)
-              void testConnection(testModel)
+              void testConnection(testModel, state.config.goEnabled ? GO_PROVIDER : CONSOLE_PROVIDER)
                 .then(setTestResult)
                 .catch((caught: unknown) => setTestResult({
                   ok: false,
@@ -588,9 +573,12 @@ export function OpenCodeSettingsPage(props: { t: (key: string) => string; close?
             {state.catalog.source === 'live' ? t('catalogLive') : t('catalogSnapshot')}
             {' · '}{state.catalog.count} {t('modelCount')}
           </span>
-          {state.catalog.fetchedAt === undefined
+          {state.catalog.failedAt === undefined
             ? null
-            : <span className="oc-badge">{t('catalogAge').replace('{age}', ageText(state.catalog.fetchedAt))}</span>}
+            : <span className="oc-badge oc-badge-bad">{t('catalogFailed')}</span>}
+          {state.catalog.failedAt === undefined && state.catalog.fetchedAt !== undefined
+            ? <span className="oc-badge">{t('catalogAge').replace('{age}', ageText(state.catalog.fetchedAt, t))}</span>
+            : null}
         </div>
       </section>
 
@@ -614,194 +602,7 @@ export function OpenCodeSettingsPage(props: { t: (key: string) => string; close?
         })()}
       </section>
 
-      <section className="oc-card">
-        <h3 className="oc-card-title">{t('accounts')} <span className="oc-badge">{draft.accounts.length} {t('accountCount')}</span></h3>
-        <p className="oc-hint">{t('accountsHint')}</p>
-        <p className="oc-hint">{t('keyStatusHint')}</p>
-        {draft.accounts.map((account, index) => {
-          const known = state.accounts.find((row) =>
-            (account.apiKeyEnv !== '' && row.ref === account.apiKeyEnv)
-            || (account.label !== '' && row.label === account.label))
-          const configured = known?.configured === true
-          const draftKey = keyDrafts[index] ?? ''
-          return (
-            <div
-              className="oc-account-block"
-              key={index}
-              onDragOver={(event) => { if (dragFrom !== null) event.preventDefault() }}
-              onDrop={() => {
-                if (dragFrom === null || dragFrom === index) return
-                const accounts = [...draft.accounts]
-                const [moved] = accounts.splice(dragFrom, 1)
-                if (moved !== undefined) accounts.splice(index, 0, moved)
-                update({ accounts })
-                setKeyDrafts({})
-                setDragFrom(null)
-              }}
-            >
-              <div className="oc-account">
-                <span
-                  className="oc-drag"
-                  draggable
-                  tabIndex={0}
-                  role="button"
-                  aria-label={t('dragAccount')}
-                  title={t('dragAccount')}
-                  onDragStart={(event) => {
-                    setDragFrom(index)
-                    event.dataTransfer.effectAllowed = 'move'
-                  }}
-                  onDragEnd={() => setDragFrom(null)}
-                  onKeyDown={(event) => {
-                    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
-                    const target = event.key === 'ArrowUp' ? index - 1 : index + 1
-                    if (target < 0 || target >= draft.accounts.length) return
-                    event.preventDefault()
-                    const accounts = [...draft.accounts]
-                    const [moved] = accounts.splice(index, 1)
-                    if (moved !== undefined) accounts.splice(target, 0, moved)
-                    update({ accounts })
-                    setKeyDrafts({})
-                  }}
-                >
-                  ⋮⋮
-                </span>
-                <input
-                  className="oc-input"
-                  aria-label={t('accountLabel')}
-                  placeholder={t('accountLabel')}
-                  value={account.label}
-                  onChange={(event) => {
-                    const accounts = draft.accounts.map((entry, i) => i === index ? { ...entry, label: event.target.value } : entry)
-                    update({ accounts })
-                  }}
-                />
-                <input
-                  className="oc-input"
-                  aria-label={t('accountRef')}
-                  placeholder={t('accountRef')}
-                  value={account.apiKeyEnv}
-                  onChange={(event) => {
-                    const accounts = draft.accounts.map((entry, i) => i === index ? { ...entry, apiKeyEnv: event.target.value } : entry)
-                    update({ accounts })
-                  }}
-                />
-                <span className={`oc-badge ${configured ? 'oc-badge-ok' : 'oc-badge-warn'}`}>
-                  {configured ? t('keyConfigured') : t('keyMissing')}
-                </span>
-                {known === undefined
-                  ? null
-                  : <span className={`oc-badge ${keyStatusClass(known.keyStatus)}`}>{keyStatusLabel(known.keyStatus, t)}</span>}
-                {known === undefined || known.mark === ''
-                  ? null
-                  : <span className="oc-badge oc-badge-bad">{accountMark(known, t)}</span>}
-                {known?.managed === true ? <span className="oc-badge">{t('managedKey')}</span> : null}
-              </div>
-              {known?.usage?.report === undefined ? null : (
-                <div className="oc-row">
-                  {usageChip(t('fiveHour'), known.usage.report.windows.fiveHour)}
-                  {usageChip(t('weekly'), known.usage.report.windows.weekly)}
-                  {usageChip(t('monthly'), known.usage.report.windows.monthly)}
-                </div>
-              )}
-              {known?.usage?.error === undefined
-                ? null
-                : <p className="oc-hint">{t('usageError')}: {known.usage.error}</p>}
-              {known?.usage?.stale === true
-                ? <p className="oc-hint">{t('usageStale')}</p>
-                : null}
-              <div className="oc-row">
-                <input
-                  className="oc-input"
-                  style={{ flex: '1 1 200px' }}
-                  type="password"
-                  autoComplete="off"
-                  aria-label={t('pasteKey')}
-                  placeholder={t('pasteKey')}
-                  value={draftKey}
-                  onChange={(event) => setKeyDrafts((current) => ({ ...current, [index]: event.target.value }))}
-                />
-                <button
-                  type="button"
-                  className="oc-button oc-button-primary"
-                  disabled={draftKey.trim() === '' || account.apiKeyEnv.trim() === ''}
-                  onClick={() => {
-                    const ref = known?.ref ?? account.apiKeyEnv.trim()
-                    void saveKey(ref, draftKey.trim())
-                      .then(() => {
-                        setKeyDrafts((current) => ({ ...current, [index]: '' }))
-                        setNotice(t('saved'))
-                        return load()
-                      })
-                      .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : t('failed')))
-                  }}
-                >
-                  {t('saveKey')}
-                </button>
-                <button
-                  type="button"
-                  className="oc-button"
-                  disabled={known === undefined || checking === known.label}
-                  onClick={() => { if (known !== undefined) void checkKey(known.label) }}
-                >
-                  {checking === known?.label ? t('loading') : t('checkKey')}
-                </button>
-                <button
-                  type="button"
-                  className="oc-button"
-                  onClick={() => update({ activeAccount: account.label !== '' ? account.label : account.apiKeyEnv })}
-                >
-                  {t('pinAccount')}
-                </button>
-                <button
-                  type="button"
-                  className="oc-button oc-button-danger"
-                  onClick={() => {
-                    const ref = known?.ref ?? account.apiKeyEnv.trim()
-                    const managed = known?.managed === true && ref !== ''
-                    if (managed && !window.confirm(t('removeAccountConfirm').replace('{ref}', ref))) return
-                    if (managed) setPendingCleanup((current) => current.includes(ref) ? current : [...current, ref])
-                    setKeyDrafts({})
-                    update({ accounts: draft.accounts.filter((_, i) => i !== index) })
-                  }}
-                >
-                  {t('removeAccount')}
-                </button>
-              </div>
-            </div>
-          )
-        })}
-        <div className="oc-row">
-          <button
-            type="button"
-            className="oc-button"
-            disabled={draft.accounts.length >= 20}
-            onClick={() => update({ accounts: [...draft.accounts, { label: '', apiKeyEnv: '' }] })}
-          >
-            {t('addAccount')}
-          </button>
-          {draft.accounts.length >= 20 ? <span className="oc-hint">{t('accountLimit')}</span> : null}
-          <button
-            type="button"
-            className="oc-button"
-            disabled={importing}
-            onClick={() => { void importAllAuth() }}
-          >
-            {importing ? t('loading') : t('importAllAuth')}
-          </button>
-          <button type="button" className="oc-button" onClick={() => { void refresh() }}>
-            {t('checkAllAccounts')}
-          </button>
-          <span className="oc-badge">
-            {t('activeAccount')}: {draft.activeAccount === '' ? t('auto') : draft.activeAccount}
-          </span>
-          {draft.activeAccount === '' ? null : (
-            <button type="button" className="oc-button" onClick={() => update({ activeAccount: '' })}>
-              {t('auto')}
-            </button>
-          )}
-        </div>
-      </section>
+      <AccountsCard page={accountsScope} />
 
       <section className="oc-card">
         <h3 className="oc-card-title">{t('modelAccountRules')}</h3>
@@ -926,8 +727,8 @@ export function OpenCodeSettingsPage(props: { t: (key: string) => string; close?
         <p className="oc-hint">{t('limitsHint')}</p>
         <div className="oc-model-legend">
           <span><span className="oc-badge">{t('free')}</span> {t('legendFree')}</span>
-          <span><span className="oc-badge">$in/$out</span> {t('legendPrice')}</span>
-          <span><span className="oc-badge">Go N/5h</span> {t('legendGo')}</span>
+          <span><span className="oc-badge">{t('legendPriceShort')}</span> {t('legendPrice')}</span>
+          <span><span className="oc-badge">{t('legendGoShort')}</span> {t('legendGo')}</span>
           <span><span className="oc-badge">{t('zenBadge')}</span> {t('legendZen')}</span>
           <span><span className="oc-badge">{t('vision')}</span> {t('legendImage')}</span>
         </div>
@@ -958,8 +759,8 @@ export function OpenCodeSettingsPage(props: { t: (key: string) => string; close?
               {state.models.filter((model) => model.limits !== null).map((model) => (
                 <tr key={model.id}>
                   <td>{model.name}</td>
-                  <td>{limitsCell(model.limits!.go)}</td>
-                  <td>{limitsCell(model.limits!.goPlus)}</td>
+                  <td>{limitsCell(model.limits!.go, t)}</td>
+                  <td>{limitsCell(model.limits!.goPlus, t)}</td>
                 </tr>
               ))}
             </tbody>
@@ -967,93 +768,9 @@ export function OpenCodeSettingsPage(props: { t: (key: string) => string; close?
         </details>
       </section>
 
-      <section className="oc-card">
-        <h3 className="oc-card-title">{t('advanced')}</h3>
-        <div className="oc-grid">
-          <Field label={t('apiKeyEnv')} hint={t('apiKeyEnvHint')} value={draft.apiKeyEnv} onChange={(value) => update({ apiKeyEnv: value })} />
-          <Field label={t('openCodeAuthEntry')} hint={t('openCodeAuthEntryHint')} value={draft.openCodeAuthEntry} onChange={(value) => update({ openCodeAuthEntry: value })} list="oc-auth-entries" />
-          <datalist id="oc-auth-entries">
-            {state.auth.entries.map((entry) => <option key={entry} value={entry} />)}
-          </datalist>
-          <Field label={t('apiBase')} value={draft.apiBase} onChange={(value) => update({ apiBase: value })} />
-          <Field label={t('goApiBase')} value={draft.goApiBase} onChange={(value) => update({ goApiBase: value })} />
-          <Field label={t('goZenBase')} value={draft.goZenBase} onChange={(value) => update({ goZenBase: value })} />
-          <Field label={t('usageUrl')} value={draft.usageUrl} onChange={(value) => update({ usageUrl: value })} />
-          <Field label={t('requestTimeoutMs')} type="number" value={draft.requestTimeoutMs} onChange={(value) => update({ requestTimeoutMs: value })} />
-          <Field label={t('streamIdleTimeoutMs')} type="number" value={draft.streamIdleTimeoutMs} onChange={(value) => update({ streamIdleTimeoutMs: value })} />
-          <Field label={t('requestPreparationTimeoutMs')} type="number" value={draft.requestPreparationTimeoutMs} onChange={(value) => update({ requestPreparationTimeoutMs: value })} />
-          <Field label={t('maxImages')} type="number" value={draft.maxImages} onChange={(value) => update({ maxImages: value })} />
-          <Field label={t('maxTools')} type="number" value={draft.maxTools} onChange={(value) => update({ maxTools: value })} hint={t('maxToolsHint')} />
-          <Field label={t('maxRequestImageBytes')} type="number" value={draft.maxRequestImageBytes} onChange={(value) => update({ maxRequestImageBytes: value })} />
-          <Field label={t('requestImagePixelBudget')} type="number" value={draft.requestImagePixelBudget} onChange={(value) => update({ requestImagePixelBudget: value })} />
-          <Field label={t('requestImageMaxBytes')} type="number" value={draft.requestImageMaxBytes} onChange={(value) => update({ requestImageMaxBytes: value })} />
-          <Field label={t('catalogRefreshMinutes')} type="number" value={draft.catalogRefreshMinutes} onChange={(value) => update({ catalogRefreshMinutes: value })} />
-          <label className="oc-field">
-            <span className="oc-label">{t('commandLocale')}</span>
-            <select className="oc-select" value={draft.commandLocale} onChange={(event) => update({ commandLocale: event.target.value as 'en' | 'zh' })}>
-              <option value="en">English</option>
-              <option value="zh">中文</option>
-            </select>
-            <span className="oc-hint">{t('commandLocaleHint')}</span>
-          </label>
-          <Field label={t('proxyUrl')} hint={t('proxyUrlHint')} value={draft.proxyUrl} onChange={(value) => update({ proxyUrl: value })} />
-          <Field label={t('proxyUsername')} value={draft.proxyUsername} onChange={(value) => update({ proxyUsername: value })} />
-          <label className="oc-field">
-            <span className="oc-label">{t('proxyPassword')}</span>
-            <input
-              className="oc-input"
-              type="password"
-              aria-label={t('proxyPassword')}
-              value={proxyPassword}
-              placeholder={state.proxy.configured ? t('proxyPasswordSet') : t('proxyPasswordUnset')}
-              onChange={(event) => setProxyPassword(event.target.value)}
-            />
-            <span className="oc-hint">{t('proxyPasswordHint')}</span>
-            <span className="oc-actions">
-              <button type="button" className="oc-button" disabled={proxyBusy || proxyPassword === ''} onClick={() => { void storeProxyPassword() }}>{t('saveProxyPassword')}</button>
-              <button type="button" className="oc-button" disabled={proxyBusy || !state.proxy.configured} onClick={() => { void removeProxyPassword() }}>{t('clearProxyPassword')}</button>
-            </span>
-          </label>
-          <div className="oc-field">
-            <span className="oc-label">{t('enabledRoutes')}</span>
-            <span className="oc-actions">
-              <label><input type="checkbox" checked={draft.consoleEnabled} onChange={(event) => update({ consoleEnabled: event.target.checked })} /> {t('routeConsole')}</label>
-              <label><input type="checkbox" checked={draft.goEnabled} onChange={(event) => update({ goEnabled: event.target.checked })} /> {t('routeGo')}</label>
-            </span>
-            <span className="oc-hint">{t('enabledRoutesHint')}</span>
-          </div>
-          <Field label={t('maxOutputTokens')} type="number" value={draft.maxOutputTokens} onChange={(value) => update({ maxOutputTokens: value })} />
-          <Field label={t('contextWindow')} type="number" value={draft.contextWindow} onChange={(value) => update({ contextWindow: value })} />
-        </div>
-      </section>
+      <AdvancedCard t={t} draft={draft} update={update} state={state} proxyPassword={proxyPassword} setProxyPassword={setProxyPassword} proxyBusy={proxyBusy} storeProxyPassword={storeProxyPassword} removeProxyPassword={removeProxyPassword} />
 
-      <section className="oc-card">
-        <h3 className="oc-card-title">{t('sidebar')}</h3>
-        <label className="oc-field">
-          <span className="oc-label">{t('usageDisplay')}</span>
-          <select
-            className="oc-select"
-            value={draft.usageDisplay}
-            onChange={(event) => update({ usageDisplay: event.target.value as 'auto' | 'always' | 'off' })}
-          >
-            <option value="auto">{t('usageDisplayAuto')}</option>
-            <option value="always">{t('usageDisplayAlways')}</option>
-            <option value="off">{t('usageDisplayOff')}</option>
-          </select>
-        </label>
-        <p className="oc-hint">{t('usageDisplayHint')}</p>
-        <label className="oc-field" style={{ marginTop: '8px' }}>
-          <span className="oc-label" style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={draft.showSwitchNotice}
-              onChange={(event) => update({ showSwitchNotice: event.target.checked })}
-            />
-            {t('showSwitchNotice')}
-          </span>
-        </label>
-        <p className="oc-hint">{t('showSwitchNoticeHint')}</p>
-      </section>
+      <SidebarCard t={t} draft={draft} update={update} />
 
       <div className="oc-row">
         <button type="button" className="oc-button oc-button-primary" disabled={!dirty || saving} onClick={() => { void save() }}>

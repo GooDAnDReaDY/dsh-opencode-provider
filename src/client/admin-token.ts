@@ -4,7 +4,7 @@ function storage(): Storage | undefined {
   try {
     return typeof sessionStorage === 'undefined' ? undefined : sessionStorage
   } catch (error) {
-    void error
+    bestEffort('client-storage', error)
     return undefined
   }
 }
@@ -18,3 +18,5 @@ export function setAdminToken(token: string): void {
   if (value === '') storage()?.removeItem(KEY)
   else storage()?.setItem(KEY, value)
 }
+
+import { bestEffort } from '../best-effort.js'

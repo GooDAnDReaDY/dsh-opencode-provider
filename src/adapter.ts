@@ -1,3 +1,4 @@
+import { bestEffort } from './best-effort.js'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
@@ -36,6 +37,7 @@ import { buildChatBody } from './messages.ts'
 import { CONSOLE_PROVIDER, GO_PROVIDER } from './provider-ids.ts'
 import { endpointFor, isGoProvider } from './routing.ts'
 import { recordRequest as defaultRecordRequest, type RequestOutcome } from './request-log.ts'
+import { advertisedEfforts, atomicWriteFile, defaultCooldownPath, defaultStickyPath, loadCooldownFile, persistJson, pruneMap } from './adapter-state.ts'
 import { openCodeSessionId } from './session-id.ts'
 import { limitToolsResult } from './tools.ts'
 import { buildAnthropicBody, parseAnthropicStream } from './transports/anthropic.ts'
@@ -82,29 +84,13 @@ export interface OpenCodeAdapterDeps {
 }
 
 /** Efforts the selected transport actually honors on the wire. */
-function advertisedEfforts(model: EffectiveModel): readonly string[] {
-  if (model.transport === 'google') return []
-  if (model.transport === 'anthropic' && !model.id.startsWith('claude')) return []
-  return model.reasoning
-}
 
-async function atomicWriteFile(path: string, content: string): Promise<void> {
-  const dir = dirname(path)
-  await mkdir(dir, { recursive: true })
-  const tmp = `${path}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`
-  await writeFile(tmp, content, 'utf8')
-  await rename(tmp, path)
-}
 
-function defaultCooldownPath(): string {
-  const home = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')
-  return join(home, 'storages', 'dsh-opencode', 'cooldowns.json')
-}
 
-function defaultStickyPath(): string {
-  const home = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')
-  return join(home, 'storages', 'dsh-opencode', 'sticky.json')
-}
+
+
+
+
 
 export class OpenCodeAdapter extends LlmAdapter {
   private readonly fetchImpl: typeof fetch
@@ -561,7 +547,7 @@ export class OpenCodeAdapter extends LlmAdapter {
       }
       this.pruneSticky()
     } catch (error) {
-      void error
+      bestEffort('sticky-routing-state', error)
       // Missing or corrupt state is ignored; sticky routing is an optimization.
     }
   }
@@ -723,81 +709,27 @@ export class OpenCodeAdapter extends LlmAdapter {
   }
 
   private loadCooldowns(): void {
-    try {
-      const parsed = JSON.parse(readFileSync(this.cooldownPath, 'utf8')) as {
-        cooldowns?: unknown
-        modelCooldowns?: unknown
-      }
-      const entries = parsed.cooldowns
-      if (typeof entries === 'object' && entries !== null && !Array.isArray(entries)) {
-        for (const [id, value] of Object.entries(entries as Record<string, unknown>)) {
-          if (typeof value !== 'object' || value === null || Array.isArray(value)) continue
-          const until = (value as { until?: unknown }).until
-          const reason = (value as { reason?: unknown }).reason
-          if (typeof until !== 'number' || !Number.isFinite(until) || until <= Date.now()) continue
-          if (typeof reason !== 'string' || reason === '') continue
-          this.cooldowns.set(id, { until, reason })
-        }
-      }
-      const modelEntries = parsed.modelCooldowns
-      if (typeof modelEntries === 'object' && modelEntries !== null && !Array.isArray(modelEntries)) {
-        for (const [id, value] of Object.entries(modelEntries as Record<string, unknown>)) {
-          if (typeof value !== 'object' || value === null || Array.isArray(value)) continue
-          const until = (value as { until?: unknown }).until
-          const reason = (value as { reason?: unknown }).reason
-          if (typeof until !== 'number' || !Number.isFinite(until) || until <= Date.now()) continue
-          if (typeof reason !== 'string' || reason === '') continue
-          this.modelCooldowns.set(id, { until, reason })
-        }
-      }
-      this.pruneCooldowns()
-      this.pruneModelCooldowns()
-    } catch (error) {
-      void error
-      // Missing or corrupt state is ignored; cooldowns are an optimization.
-    }
+    loadCooldownFile(this.cooldownPath, this.cooldowns, this.modelCooldowns)
+    this.pruneCooldowns()
+    this.pruneModelCooldowns()
   }
 
   private pruneCooldowns(): void {
-    const now = Date.now()
-    for (const [id, entry] of this.cooldowns) {
-      if (entry.until <= now) this.cooldowns.delete(id)
-    }
-    const overflow = this.cooldowns.size - 50
-    if (overflow <= 0) return
-    const oldest = [...this.cooldowns.entries()]
-      .sort((a, b) => a[1].until - b[1].until)
-      .slice(0, overflow)
-    for (const [id] of oldest) this.cooldowns.delete(id)
+    pruneMap(this.cooldowns, 50)
   }
 
   private persistCooldowns(): void {
     this.pruneCooldowns()
     this.pruneModelCooldowns()
-    const payload = JSON.stringify({
+    const payload = {
       cooldowns: Object.fromEntries(this.cooldowns),
       modelCooldowns: Object.fromEntries(this.modelCooldowns),
-    })
-    this.cooldownWrites = this.cooldownWrites
-      .then(async () => {
-        await atomicWriteFile(this.cooldownPath, payload)
-      })
-      .catch((error) => {
-        this.deps.warn?.(`failed to persist cooldowns: ${(error as Error)?.message ?? error}`)
-      })
+    }
+    this.cooldownWrites = persistJson(this.cooldownPath, payload, this.deps.warn, this.cooldownWrites)
   }
 
   private pruneModelCooldowns(): void {
-    const now = Date.now()
-    for (const [id, entry] of this.modelCooldowns) {
-      if (entry.until <= now) this.modelCooldowns.delete(id)
-    }
-    const overflow = this.modelCooldowns.size - 200
-    if (overflow <= 0) return
-    const oldest = [...this.modelCooldowns.entries()]
-      .sort((a, b) => a[1].until - b[1].until)
-      .slice(0, overflow)
-    for (const [id] of oldest) this.modelCooldowns.delete(id)
+    pruneMap(this.modelCooldowns, 200)
   }
 
   private modelCoolingDown(key: string, model: string): boolean {

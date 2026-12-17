@@ -1,3 +1,4 @@
+import { bestEffort } from '../best-effort.js'
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 
@@ -33,7 +34,7 @@ function useHostState(intervalMs: number, active = true): HostState | null {
   useEffect(() => {
     let cancelled = false
     const load = (): void => {
-      void fetchState().then((next) => { if (!cancelled) setState(next) }).catch(/* bestEffort: background poll */ () => {})
+      void fetchState().then((next) => { if (!cancelled) setState(next) }).catch((error) => bestEffort('quota-poll', error))
     }
     load()
     const timer = active ? setInterval(load, intervalMs) : undefined
@@ -56,12 +57,12 @@ function remaining(window: UsageWindow | undefined): number {
   return Math.max(0, 100 - Math.round(percent(window)))
 }
 
-function resetIn(iso: string | undefined): string {
+function resetIn(iso: string | undefined, t: (key: string) => string): string {
   if (iso === undefined) return ''
   const at = new Date(iso).getTime()
   if (!Number.isFinite(at)) return ''
   const delta = at - Date.now()
-  if (delta <= 0) return 'now'
+  if (delta <= 0) return t('now')
   if (delta >= 86_400_000) return `${Math.round(delta / 86_400_000)}d`
   if (delta >= 3_600_000) return `${Math.round(delta / 3_600_000)}h`
   return `${Math.max(1, Math.round(delta / 60_000))}m`
@@ -71,10 +72,10 @@ function usagePercent(window: UsageWindow | undefined): string {
   return window === undefined ? '—' : `${Math.round(window.percentUsed)}%`
 }
 
-function runwayText(summary: RunwaySummary): string {
-  if (summary.kind === 'safe') return 'safe'
+function runwayText(summary: RunwaySummary, t: (key: string) => string): string {
+  if (summary.kind === 'safe') return t('runwaySafe')
   if (summary.kind === 'unknown') return '—'
-  if (summary.etaMs <= 0) return 'now'
+  if (summary.etaMs <= 0) return t('now')
   const hours = summary.etaMs / 3_600_000
   if (hours >= 24) return `~${Math.round(hours / 24)}d`
   if (hours >= 1) return `~${Math.round(hours)}h`
@@ -95,7 +96,7 @@ function accountStatus(account: AccountRow, t: (key: string) => string): string 
           ? t('markRateLimit')
           : t('markTransport')
     return account.coolingUntil > 0
-      ? `${label} · ${resetIn(new Date(account.coolingUntil).toISOString())}`
+      ? `${label} · ${resetIn(new Date(account.coolingUntil).toISOString(), t)}`
       : label
   }
   const windows = account.usage?.report?.windows
@@ -189,7 +190,7 @@ export function QuotaCard(props: {
     ? t('quotaCardName')
     : `${t('quotaCardName')} · ${accountLabel}`
   const detail = rows.map((row) => {
-    const reset = resetIn(row.window.resetsAt)
+    const reset = resetIn(row.window.resetsAt, t)
     const status = row.window.status === undefined || row.window.status === 'ok'
       ? ''
       : ` · ${row.window.status}`
@@ -238,7 +239,7 @@ export function QuotaCard(props: {
         ? <span className="oc-footMessage">{state.usage?.error ?? t('noUsage')}</span>
         : rows.map((row) => {
           const used = percent(row.window)
-          const reset = resetIn(row.window.resetsAt)
+          const reset = resetIn(row.window.resetsAt, t)
           const status = row.window.status === undefined || row.window.status === 'ok'
             ? ''
             : row.window.status
@@ -406,7 +407,7 @@ export function QuotaPanel(props: { t: (key: string) => string; close?: () => vo
                     <td>{usagePercent(accountWindows?.weekly)}</td>
                     <td>{usagePercent(accountWindows?.monthly)}</td>
                     <td title={runwayTitle(runway, t)}>
-                      {runway.kind === 'safe' ? t('runwaySafe') : runwayText(runway)}
+                      {runway.kind === 'safe' ? t('runwaySafe') : runwayText(runway, t)}
                     </td>
                   </tr>
                 )

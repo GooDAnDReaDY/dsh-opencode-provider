@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { catalogReleaseDate, clearCatalogCache, describeModel, discoverModelIds, effectiveModel, isNewRelease, modelInGoPlan, sortForPicker } from '../src/catalog.ts'
+import { catalogReleaseDate, catalogStatus, clearCatalogCache, describeModel, discoverModelIds, effectiveModel, isNewRelease, modelInGoPlan, sortForPicker } from '../src/catalog.ts'
 import { resolveConfig } from '../src/config.ts'
 
 const on = resolveConfig({ filterModelsByPlan: true })
@@ -42,7 +42,7 @@ test('identifies releases from the last seven UTC days', () => {
 
 test('learns release dates from the live catalog', async () => {
   clearCatalogCache()
-  const config = resolveConfig({ apiBase: 'https://catalog.test' })
+  const config = resolveConfig({ apiBase: 'https://catalog.test', allowCustomEndpoints: true })
   const fetchImpl = (async () => new Response(JSON.stringify({
     data: [
       { id: 'fresh-model', release_date: '2026-11-04' },
@@ -56,6 +56,19 @@ test('learns release dates from the live catalog', async () => {
   assert.equal(catalogReleaseDate('opencode', 'fresh-model', config), '2026-11-04')
   assert.ok(catalogReleaseDate('opencode', 'created-model', config) !== undefined)
   assert.equal(catalogReleaseDate('opencode', 'plain-model', config), undefined)
+  clearCatalogCache()
+})
+
+test('reports snapshot with failedAt after a failed live catalog fetch', async () => {
+  clearCatalogCache()
+  const config = resolveConfig({ apiKeyEnv: 'OPENCODE_TEST_KEY' })
+  const ids = await discoverModelIds('opencode-go', config, undefined, (async () => {
+    throw new Error('offline')
+  }) as typeof fetch)
+  assert.ok(ids.length > 0)
+  const status = catalogStatus('opencode-go', config, ids.length)
+  assert.equal(status.source, 'snapshot')
+  assert.equal(typeof status.failedAt, 'number')
   clearCatalogCache()
 })
 

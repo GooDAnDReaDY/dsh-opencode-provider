@@ -32,7 +32,7 @@ test('accepts only a loopback same-origin update request', () => {
     host: '127.0.0.1:3080',
   }
   assert.equal(isTrustedUpdateRequest({ headers, socket: { remoteAddress: '127.0.0.1' } }), true)
-  assert.equal(isTrustedUpdateRequest({ headers, socket: { remoteAddress: '10.0.0.5' } }), false)
+  assert.equal(isTrustedUpdateRequest({ headers, socket: { remoteAddress: '198.51.100.5' } }), false)
   assert.equal(isTrustedUpdateRequest({
     headers: { ...headers, origin: 'http://evil.example:3080' },
     socket: { remoteAddress: '127.0.0.1' },
@@ -61,7 +61,7 @@ test('accepts loopback and local interface update status reads', () => {
   if (ip !== undefined) {
     assert.equal(isTrustedReadRequest({
       headers: { host: `${ip}:3080`, origin: `http://${ip}:3080`, 'sec-fetch-site': 'same-origin' },
-      socket: { remoteAddress: '10.0.0.5' },
+      socket: { remoteAddress: '198.51.100.5' },
     }), true)
   }
 })

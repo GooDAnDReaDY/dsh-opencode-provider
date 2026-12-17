@@ -59,10 +59,10 @@ test('honors a custom request image count cap', () => {
 })
 
 test('applies a custom pixel and byte policy when resolving an image', async () => {
-  const requests: Array<{ width: number; height: number; maxBytes: number }> = []
+  const requests: Array<{ width: number; height: number; maxBytes: number; maxImageBytes: number; imageTargetBytes: number }> = []
   const image = { ...ref('large', 1_000_000), width: 1_000, height: 500 }
   const store = {
-    readImageRequest: async (_ref: unknown, target: { width: number; height: number; maxBytes: number }) => {
+    readImageRequest: async (_ref: unknown, target: { width: number; height: number; maxBytes: number; maxImageBytes: number; imageTargetBytes: number }) => {
       requests.push(target)
       return { mediaType: 'image/png', data: new Uint8Array([1]), width: target.width, height: target.height }
     },
@@ -74,7 +74,7 @@ test('applies a custom pixel and byte policy when resolving an image', async () 
     requestImagePixelBudget: 10_000,
     requestImageMaxBytes: 1_234,
   })
-  assert.deepEqual(requests, [{ width: 100, height: 50, maxBytes: 1_234 }])
+  assert.deepEqual(requests, [{ width: 100, height: 50, maxBytes: 1_234, maxImageBytes: 1_234, imageTargetBytes: 1_234 }])
 })
 
 test('offloaded images do not require a live attachment read', () => {

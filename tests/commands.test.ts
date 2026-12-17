@@ -8,7 +8,7 @@ import { resolveConfig } from '../src/config.ts'
 import type { KeyPool } from '../src/credentials.ts'
 import type { UsageReader } from '../src/usage.ts'
 
-function harness(overrides: Record<string, unknown> = {}) {
+function harness(overrides: Record<string, unknown> = {}, calls: string[] = []) {
   let definition: unknown
   const ctx = {
     commands: {
@@ -40,14 +40,18 @@ function harness(overrides: Record<string, unknown> = {}) {
 
   const adapter = {
     accountHealth: () => undefined,
-    listModels: async () => [{
-      provider: 'opencode-go',
-      id: 'deepseek-v4.1-flash',
-      name: 'Flash',
-      description: 'test',
-      inputModalities: ['text'],
-    }],
-    async *stream() {
+    listModels: async (provider: string) => {
+      calls.push(`list:${provider}`)
+      return [{
+        provider: 'opencode-go',
+        id: 'deepseek-v4.1-flash',
+        name: 'Flash',
+        description: 'test',
+        inputModalities: ['text'],
+      }]
+    },
+    async *stream(options: { provider: string }) {
+      calls.push(`stream:${options.provider}`)
       yield { type: 'text-delta', index: 0, text: 'OK' }
       yield { type: 'finish', reason: { kind: 'stop' } }
     },
@@ -98,4 +102,17 @@ test('/opencode follows the configured Chinese locale', async () => {
   assert.match(result.text, /OpenCode 提供商/)
   assert.match(result.text, /规则/)
   assert.match(result.text, /认证/)
+})
+
+test('/opencode models and test use the console route when Go is disabled', async () => {
+  const calls: string[] = []
+  const handler = harness({ goEnabled: false, consoleEnabled: true }, calls)
+  const models = await handler.handler({ rawInput: 'models' })
+  assert.equal(models.kind, 'success')
+  assert.match(models.text, /deepseek-v4\.1-flash/)
+  const tested = await handler.handler({ rawInput: 'test' })
+  assert.equal(tested.kind, 'success')
+  assert.ok(calls.includes('list:opencode-direct'))
+  assert.ok(calls.includes('stream:opencode-direct'))
+  assert.equal(calls.some((entry) => entry.includes('opencode-go')), false)
 })

@@ -147,7 +147,13 @@ export function applyImageBudget(
   return { ...options, messages: clonedMessages }
 }
 
-function targetOf(ref: ImageAttachmentRef, policy?: ImagePolicy): { width: number; height: number; maxBytes: number } {
+function targetOf(ref: ImageAttachmentRef, policy?: ImagePolicy): {
+  width: number
+  height: number
+  maxBytes: number
+  maxImageBytes: number
+  imageTargetBytes: number
+} {
   const limits = limitsOf(policy)
   const longEdge = Math.max(ref.width, ref.height)
   const pixelEdge = Math.max(1, Math.floor(Math.sqrt(limits.requestImagePixelBudget)))
@@ -156,7 +162,11 @@ function targetOf(ref: ImageAttachmentRef, policy?: ImagePolicy): { width: numbe
   return {
     width: Math.max(1, Math.round(ref.width * scale)),
     height: Math.max(1, Math.round(ref.height * scale)),
+    // DSH 0.3.0-rc.1 validates maxImageBytes/imageTargetBytes as positive
+    // integers; 0.2.x still reads maxBytes, so the target carries both.
     maxBytes: limits.requestImageMaxBytes,
+    maxImageBytes: limits.requestImageMaxBytes,
+    imageTargetBytes: limits.requestImageMaxBytes,
   }
 }
 

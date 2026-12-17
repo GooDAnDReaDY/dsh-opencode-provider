@@ -125,7 +125,7 @@ export interface HostState {
   key: { configured: boolean; writable: boolean; source?: string }
   accounts: AccountRow[]
   models: ModelRow[]
-  catalog: { source: 'live' | 'snapshot'; count: number; fetchedAt?: number }
+  catalog: { source: 'live' | 'snapshot'; count: number; fetchedAt?: number; failedAt?: number }
   usage: UsageState | null
   service: { usageCheckedAt?: number; usageLatencyMs?: number; usageError?: string; usageStale?: boolean }
   routing: RoutingTraceRow[]

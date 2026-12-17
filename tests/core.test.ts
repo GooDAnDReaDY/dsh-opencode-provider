@@ -69,6 +69,32 @@ test('apply registers only the unique plugin provider ids', () => {
   assert.ok(providers.every((entry) => entry.displayName.endsWith('(plugin)')))
 })
 
+test('apply registers the settings presentation inside an effect', () => {
+  let effects = 0
+  let configured = 0
+  const ctx = {
+    llm: {
+      registerConfigurableProviders: () => ({ replace: () => {} }),
+      registerAdapter: () => ({ replace: () => {} }),
+    },
+    logger: () => ({ info: () => {}, warn: () => {} }),
+    effect: () => () => {},
+    get: () => undefined,
+    inject: (deps: string[], callback: (context: unknown) => void) => {
+      if (!deps.includes('settings')) return
+      callback({
+        effect: (fn: () => () => void) => { effects += 1; return fn() },
+        settings: {
+          configure: () => { configured += 1; return () => {} },
+        },
+      })
+    },
+  } as unknown as Context
+  apply(ctx, { apiKeyEnv: 'OPENCODE_TEST_KEY' } as Config)
+  assert.equal(effects, 1)
+  assert.equal(configured, 1)
+})
+
 test('auth entry refs are collision-free', () => {
   const first = authRefForEntry('opencode-go')
   const second = authRefForEntry('opencode_go')
@@ -85,6 +111,7 @@ test('settings draft and patch keep client edits normalized', () => {
       goApiBase: 'https://b',
       goZenBase: 'https://c',
       usageUrl: 'https://u',
+      allowCustomEndpoints: false,
       openCodeAuthEntry: 'opencode-go',
       requestTimeoutMs: 300000,
       streamIdleTimeoutMs: 300000,

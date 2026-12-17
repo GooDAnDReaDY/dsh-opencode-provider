@@ -1,3 +1,4 @@
+import { bestEffort } from './best-effort.js'
 import type { Context } from '@deepseek-ai/cordis'
 
 import { adminAllowed } from './admin-auth.ts'
@@ -170,7 +171,7 @@ function findDshCliEntry(): string | undefined {
             if (existsSync(cli)) return cli
           }
         } catch (error) {
-          void error
+          bestEffort('plugin-updater-cli-scan', error)
           // Continue searching parent package directories.
         }
       }

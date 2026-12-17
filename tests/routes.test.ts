@@ -78,18 +78,20 @@ async function call(
 
 let managedSeq = 0
 
-function harness(overrides: { config?: Record<string, unknown>; heatmapError?: boolean } = {}) {
+function harness(overrides: { config?: Record<string, unknown>; heatmapError?: boolean; mutateError?: unknown } = {}) {
   const routes = new Map<string, (req: unknown, res: unknown) => void | Promise<void>>()
   const mutations: Array<{ ns: string; ops: unknown; revision: unknown }> = []
   const stored = new Map<string, string>()
   const unsetKeys: string[] = []
   const tuiRefreshes = { count: 0 }
   const routeSyncs = { count: 0 }
+  const adapterCalls: string[] = []
 
   const settings = {
     writable: true,
     describe: () => [{ ns: 'llm-opencode', revision: 7 }],
     mutate: async (ns: string, ops: unknown, revision: unknown) => {
+      if (overrides.mutateError !== undefined) throw overrides.mutateError
       mutations.push({ ns, ops, revision })
     },
   }
@@ -111,14 +113,18 @@ function harness(overrides: { config?: Record<string, unknown>; heatmapError?: b
   } as never
 
   const adapter = {
-    listModels: async () => [{
-      provider: 'opencode-go',
-      id: 'deepseek-v4.1-flash',
-      name: 'DeepSeek V4.1 Flash',
-      description: 'test',
-      inputModalities: ['text'],
-    }],
-    async *stream() {
+    listModels: async (provider: string) => {
+      adapterCalls.push(`list:${provider}`)
+      return [{
+        provider: 'opencode-go',
+        id: 'deepseek-v4.1-flash',
+        name: 'DeepSeek V4.1 Flash',
+        description: 'test',
+        inputModalities: ['text'],
+      }]
+    },
+    async *stream(options: { provider: string }) {
+      adapterCalls.push(`stream:${options.provider}`)
       yield { type: 'text-delta', index: 0, text: 'OK' }
       yield { type: 'finish', reason: { kind: 'stop' } }
     },
@@ -241,7 +247,7 @@ function harness(overrides: { config?: Record<string, unknown>; heatmapError?: b
     },
   }
   applyRoutes(ctx, web, deps)
-  return { routes, mutations, stored, tuiRefreshes, routeSyncs, managedPath: deps.managedPath, unsetKeys }
+  return { routes, mutations, stored, tuiRefreshes, routeSyncs, managedPath: deps.managedPath, unsetKeys, adapterCalls }
 }
 
 test('notices route returns routing events for the same-origin UI', async () => {
@@ -554,7 +560,7 @@ test('write routes fail closed without Origin or Referer', async () => {
       'x-opencode-token': 'owner-secret',
     },
     body: { patch: { showSidebarQuota: true } },
-    remoteAddress: '10.0.0.5',
+    remoteAddress: '198.51.100.5',
   })
   assert.equal(referer.status, 200)
 })
@@ -563,7 +569,7 @@ test('a LAN peer without a token is refused even with forged same-origin headers
   const { routes } = harness()
   const result = await call(routes.get('/dsh-opencode/state')!, {
     headers: { host: '127.0.0.1:3080', origin: 'http://127.0.0.1:3080' },
-    remoteAddress: '10.0.0.5',
+    remoteAddress: '198.51.100.5',
   })
   assert.equal(result.status, 401)
 })
@@ -611,7 +617,7 @@ test('non-local Host writes are refused even from a LAN socket', async () => {
       'x-opencode-token': 'owner-secret',
     },
     body: { patch: {} },
-    remoteAddress: '10.0.0.5',
+    remoteAddress: '198.51.100.5',
   })
   assert.equal(result.status, 403)
 })
@@ -624,7 +630,7 @@ test('trusted local interface Host serves Web reads and writes', async () => {
   const state = await call(routes.get('/dsh-opencode/state')!, {
     path: '/dsh-opencode/state',
     headers: { host: authority, origin: `http://${authority}`, 'x-opencode-token': 'owner-secret' },
-    remoteAddress: '10.0.0.5',
+    remoteAddress: '198.51.100.5',
   })
   assert.equal(state.status, 200)
   const config = await call(routes.get('/dsh-opencode/config')!, {
@@ -638,7 +644,7 @@ test('trusted local interface Host serves Web reads and writes', async () => {
       'x-opencode-token': 'owner-secret',
     },
     body: { patch: { showSidebarQuota: true } },
-    remoteAddress: '10.0.0.5',
+    remoteAddress: '198.51.100.5',
   })
   assert.equal(config.status, 200)
 })
@@ -677,12 +683,12 @@ test('analytics route returns aggregated model rows', async () => {
 test('admin token verification uses constant-time hash comparison on unequal lengths', () => {
   const req = {
     headers: { 'x-opencode-token': 'wrong-length' },
-    socket: { remoteAddress: '192.168.1.50' },
+    socket: { remoteAddress: '203.0.113.50' },
   }
   assert.equal(adminAllowed(req as any, 'secret-admin-token'), false)
   const matchingReq = {
     headers: { 'x-opencode-token': 'secret-admin-token' },
-    socket: { remoteAddress: '192.168.1.50' },
+    socket: { remoteAddress: '203.0.113.50' },
   }
   assert.equal(adminAllowed(matchingReq as any, 'secret-admin-token'), true)
 })
@@ -707,19 +713,19 @@ test('notices route gates events when showSwitchNotice is disabled', async () =>
 
 test('loopback proxy forwarding headers fail closed without admin token', () => {
   const proxiedXff = {
-    headers: { 'x-forwarded-for': '192.168.1.100' },
+    headers: { 'x-forwarded-for': '203.0.113.100' },
     socket: { remoteAddress: '127.0.0.1' },
   }
   assert.equal(adminAllowed(proxiedXff as any, ''), false)
 
   const proxiedRealIp = {
-    headers: { 'x-real-ip': '192.168.1.100' },
+    headers: { 'x-real-ip': '203.0.113.100' },
     socket: { remoteAddress: '127.0.0.1' },
   }
   assert.equal(adminAllowed(proxiedRealIp as any, ''), false)
 
   const proxiedWithToken = {
-    headers: { 'x-forwarded-for': '192.168.1.100', 'x-opencode-token': 'admin-secret' },
+    headers: { 'x-forwarded-for': '203.0.113.100', 'x-opencode-token': 'admin-secret' },
     socket: { remoteAddress: '127.0.0.1' },
   }
   assert.equal(adminAllowed(proxiedWithToken as any, 'admin-secret'), true)
@@ -926,4 +932,144 @@ test('config route rejects credential refs owned by other plugins', async () => 
   })
   assert.equal(own.status, 200)
   assert.equal(mutations.length, 1)
+})
+
+const forgedHeaders = { host: '127.0.0.1:3080', origin: 'http://127.0.0.1:3080', 'content-type': 'application/json' }
+
+test('clear key accepts the explicit default ref used by the settings UI', async () => {
+  const { routes, stored, unsetKeys } = harness()
+  const saved = await call(routes.get('/dsh-opencode/key')!, {
+    method: 'POST',
+    headers: forgedHeaders,
+    body: { key: 'oc_sk_test' },
+  })
+  assert.equal(saved.status, 200)
+  assert.equal(stored.get('OPENCODE_API_KEY'), 'oc_sk_test')
+  const cleared = await call(routes.get('/dsh-opencode/key/clear')!, {
+    method: 'POST',
+    headers: forgedHeaders,
+    body: { ref: 'OPENCODE_API_KEY' },
+  })
+  assert.equal(cleared.status, 200)
+  assert.equal(stored.has('OPENCODE_API_KEY'), false)
+  assert.ok(unsetKeys.includes('OPENCODE_API_KEY'))
+})
+
+test('auth-import accepts a generated ref before the account is saved', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-opencode-auth-'))
+  const previous = process.env.XDG_DATA_HOME
+  process.env.XDG_DATA_HOME = home
+  try {
+    await mkdir(join(home, 'opencode'), { recursive: true })
+    await writeFile(
+      join(home, 'opencode', 'auth.json'),
+      JSON.stringify({ 'opencode-go': { key: 'auth-secret' } }),
+      'utf8',
+    )
+    const { routes, stored } = harness()
+    const result = await call(routes.get('/dsh-opencode/auth-import')!, {
+      method: 'POST',
+      headers: forgedHeaders,
+      body: { entry: 'opencode-go', ref: 'OPENCODE_AUTH_6f70656e636f64652d676f' },
+    })
+    assert.equal(result.status, 200)
+    assert.equal(stored.get('OPENCODE_AUTH_6f70656e636f64652d676f'), 'auth-secret')
+  } finally {
+    if (previous === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = previous
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('config route validates proxy settings and maps settings errors correctly', async () => {
+  const { routes, mutations } = harness()
+  const badUrl = await call(routes.get('/dsh-opencode/config')!, {
+    method: 'POST',
+    headers: forgedHeaders,
+    body: { patch: { proxyUrl: 'ftp://proxy.local:21' } },
+  })
+  assert.equal(badUrl.status, 400)
+  assert.equal((badUrl.body as any).code, 'BAD_REQUEST')
+  const badUser = await call(routes.get('/dsh-opencode/config')!, {
+    method: 'POST',
+    headers: forgedHeaders,
+    body: { patch: { proxyUsername: 'bad:name' } },
+  })
+  assert.equal(badUser.status, 400)
+  assert.equal(mutations.length, 0)
+
+  const conflictError = Object.assign(new Error('revision mismatch'), { code: 'SETTINGS_CONFLICT' })
+  const { routes: conflicting } = harness({ mutateError: conflictError })
+  const conflict = await call(conflicting.get('/dsh-opencode/config')!, {
+    method: 'POST',
+    headers: forgedHeaders,
+    body: { patch: { showSidebarQuota: true } },
+  })
+  assert.equal(conflict.status, 409)
+  assert.equal((conflict.body as any).code, 'SETTINGS_CONFLICT')
+
+  const { routes: invalid } = harness({ mutateError: new TypeError('invalid value') })
+  const badValue = await call(invalid.get('/dsh-opencode/config')!, {
+    method: 'POST',
+    headers: forgedHeaders,
+    body: { patch: { showSidebarQuota: true } },
+  })
+  assert.equal(badValue.status, 400)
+  assert.equal((badValue.body as any).code, 'BAD_REQUEST')
+})
+
+test('config route preserves literal account keys and rejects invalid account refs', async () => {
+  const { routes, mutations } = harness({
+    config: { accounts: [{ label: 'Literal', apiKeyEnv: 'OPENCODE_API_KEY_2', apiKey: 'literal-secret' }] },
+  })
+  const saved = await call(routes.get('/dsh-opencode/config')!, {
+    method: 'POST',
+    headers: forgedHeaders,
+    body: { patch: { accounts: [{ label: 'Literal', apiKeyEnv: 'OPENCODE_API_KEY_2' }] } },
+  })
+  assert.equal(saved.status, 200)
+  const ops = mutations[0]?.ops as Array<{ path: string[]; value: unknown }>
+  const accountsOp = ops.find((op) => op.path[0] === 'accounts')
+  assert.equal((accountsOp?.value as Array<{ apiKey?: string }>)[0]?.apiKey, 'literal-secret')
+
+  const { routes: checked, mutations: rejectedMutations } = harness()
+  const rejected = await call(checked.get('/dsh-opencode/config')!, {
+    method: 'POST',
+    headers: forgedHeaders,
+    body: { patch: { accounts: [{ label: 'Bad', apiKeyEnv: 'NOT_OWNED' }] } },
+  })
+  assert.equal(rejected.status, 400)
+  assert.equal(rejectedMutations.length, 0)
+})
+
+test('config route refuses disabling allowCustomEndpoints while a custom endpoint is configured', async () => {
+  const { routes } = harness({
+    config: { allowCustomEndpoints: true, apiBase: 'https://custom.example' },
+  })
+  const refused = await call(routes.get('/dsh-opencode/config')!, {
+    method: 'POST',
+    headers: forgedHeaders,
+    body: { patch: { allowCustomEndpoints: false } },
+  })
+  assert.equal(refused.status, 400)
+  const cleared = await call(routes.get('/dsh-opencode/config')!, {
+    method: 'POST',
+    headers: forgedHeaders,
+    body: { patch: { allowCustomEndpoints: false, apiBase: '' } },
+  })
+  assert.equal(cleared.status, 200)
+})
+
+test('test route selects the console provider when Go is disabled', async () => {
+  const { routes, adapterCalls } = harness({ config: { goEnabled: false, consoleEnabled: true } })
+  const result = await call(routes.get('/dsh-opencode/test')!, {
+    method: 'POST',
+    headers: forgedHeaders,
+    body: {},
+  })
+  assert.equal(result.status, 200)
+  assert.equal((result.body as any).ok, true)
+  assert.ok(adapterCalls.includes('list:opencode-direct'))
+  assert.ok(adapterCalls.includes('stream:opencode-direct'))
+  assert.equal(adapterCalls.some((entry) => entry.includes('opencode-go')), false)
 })

@@ -53,6 +53,7 @@ export interface OpenCodeTuiSettingsDeps {
   readonly accountSlots: () => readonly { id: string; label: string }[]
   readonly visibleModels: () => readonly string[]
   readonly proxyUrl: () => string
+  readonly allowCustomEndpoints: () => boolean
   readonly activeAccount: () => string
   readonly filterModelsByPlan: () => boolean
   readonly quotaFallbackModel: () => string
@@ -109,13 +110,22 @@ export function buildOpenCodeTuiSection(deps: OpenCodeTuiSettingsDeps): TuiSetti
         hint: `Stored in the credential store as ${deps.apiKeyRef()}, never in settings.yaml.`,
       },
       {
+        path: ['allowCustomEndpoints'],
+        group: 'connection',
+        kind: 'boolean',
+        label: 'Allow custom endpoints',
+        hint: 'Required before any endpoint can leave opencode.ai (write this first).',
+        format: (value) => String(value === undefined ? deps.allowCustomEndpoints() : value === true),
+        parse: (text) => ({ kind: 'set', value: text.trim() === 'true' }),
+      },
+      {
         path: ['apiBase'],
         group: 'connection',
         kind: 'text',
         label: 'Console base',
         placeholder: 'https://opencode.ai/inference',
         hint: 'Leave empty for the public endpoint.',
-        parse: parseEndpoint,
+        parse: (text) => parseEndpoint(text, deps.allowCustomEndpoints()),
       },
       {
         path: ['goApiBase'],
@@ -123,7 +133,7 @@ export function buildOpenCodeTuiSection(deps: OpenCodeTuiSettingsDeps): TuiSetti
         kind: 'text',
         label: 'Go inference base',
         placeholder: 'https://opencode.ai/inference/go',
-        parse: parseEndpoint,
+        parse: (text) => parseEndpoint(text, deps.allowCustomEndpoints()),
       },
       {
         path: ['goZenBase'],
@@ -131,7 +141,7 @@ export function buildOpenCodeTuiSection(deps: OpenCodeTuiSettingsDeps): TuiSetti
         kind: 'text',
         label: 'Go gateway base',
         placeholder: 'https://opencode.ai/zen/go/v1',
-        parse: parseEndpoint,
+        parse: (text) => parseEndpoint(text, deps.allowCustomEndpoints()),
       },
       {
         path: ['usageUrl'],
@@ -139,7 +149,7 @@ export function buildOpenCodeTuiSection(deps: OpenCodeTuiSettingsDeps): TuiSetti
         kind: 'text',
         label: 'Usage endpoint',
         placeholder: 'https://opencode.ai/zen/go/v1/usage',
-        parse: parseEndpoint,
+        parse: (text) => parseEndpoint(text, deps.allowCustomEndpoints()),
       },
       {
         path: ['proxyUrl'],
@@ -296,6 +306,7 @@ export function applyOpenCodeTuiSettings(
     apiKeyRef: deps.apiKeyRef(),
     accounts: deps.accountSlots().map((slot) => [slot.id, slot.label]),
     visibleModels: deps.visibleModels(),
+    allowCustomEndpoints: deps.allowCustomEndpoints(),
     activeAccount: deps.activeAccount(),
     filterModelsByPlan: deps.filterModelsByPlan(),
     quotaFallbackModel: deps.quotaFallbackModel(),

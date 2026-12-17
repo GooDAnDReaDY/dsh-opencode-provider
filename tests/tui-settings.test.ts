@@ -11,6 +11,7 @@ function deps(): OpenCodeTuiSettingsDeps {
     accountSlots: () => [{ id: 'Go #2', label: 'Go #2' }],
     visibleModels: () => ['deepseek-v4.1-flash'],
     proxyUrl: () => '',
+    allowCustomEndpoints: () => false,
     activeAccount: () => '',
     filterModelsByPlan: () => true,
     quotaFallbackModel: () => '',
@@ -37,6 +38,26 @@ test('exposes the proxy URL in connection settings', () => {
   assert.equal(field.group, 'connection')
   assert.deepEqual(field.parse?.('socks5://127.0.0.1:1080'), { kind: 'set', value: 'socks5://127.0.0.1:1080' })
   assert.deepEqual(field.parse?.('  '), { kind: 'clear' })
+})
+
+test('custom endpoint fields stay locked until allowCustomEndpoints is enabled', () => {
+  const locked = buildOpenCodeTuiSection(deps())
+  const flag = locked.fields.find((entry) => entry.path[0] === 'allowCustomEndpoints')
+  assert.ok(flag)
+  assert.deepEqual(flag.parse?.('true'), { kind: 'set', value: true })
+  assert.equal(flag.format?.(undefined), 'false')
+  const lockedBase = locked.fields.find((entry) => entry.path[0] === 'apiBase')
+  assert.equal(lockedBase?.parse?.('https://attacker.example'), undefined)
+  assert.deepEqual(lockedBase?.parse?.('https://opencode.ai/inference'), {
+    kind: 'set',
+    value: 'https://opencode.ai/inference',
+  })
+  const open = buildOpenCodeTuiSection({ ...deps(), allowCustomEndpoints: () => true })
+  const openBase = open.fields.find((entry) => entry.path[0] === 'apiBase')
+  assert.deepEqual(openBase?.parse?.('https://attacker.example'), {
+    kind: 'set',
+    value: 'https://attacker.example',
+  })
 })
 
 test('formats and parses the visible-model allowlist', () => {

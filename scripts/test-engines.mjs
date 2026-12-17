@@ -59,6 +59,10 @@ export function validateManifest(manifest, files) {
         if (range !== '' && semver.validRange(range) && !semver.satisfies(ver, range, { includePrerelease: true })) {
           errors.push(`declared release ${ver} does not satisfy engines.dsh range ${range}`)
         }
+        if (dshCompatRange !== '' && semver.validRange(dshCompatRange)
+          && !semver.satisfies(ver, dshCompatRange, { includePrerelease: true })) {
+          errors.push(`declared release ${ver} does not satisfy dsh.compatibility.dsh range ${dshCompatRange}`)
+        }
         if (manifest?.peerDependencies && typeof manifest.peerDependencies === 'object') {
           for (const [peerPkg, peerRange] of Object.entries(manifest.peerDependencies)) {
             if (peerPkg.startsWith('@deepseek-ai/dsh-') && typeof peerRange === 'string') {

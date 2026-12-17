@@ -4,7 +4,6 @@ import { DEFAULT_MAX_TOOLS } from './config.ts'
 
 /** OpenCode default ceiling; user can configure maxTools up to 512. */
 export { DEFAULT_MAX_TOOLS }
-export const MAX_TOOLS = DEFAULT_MAX_TOOLS
 
 /**
  * Harness and system tools that must survive the cap when a profile defines

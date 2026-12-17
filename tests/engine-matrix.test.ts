@@ -95,3 +95,20 @@ test('rejects candidate when declared release contradicts peerDependency range',
   assert.equal(result.ok, false)
   assert.match(result.errors.join('\n'), /does not satisfy peerDependency range for @deepseek-ai\/dsh-commands/)
 })
+
+test('rejects candidate when declared release contradicts dsh.compatibility.dsh', () => {
+  const result = validateManifest(
+    manifest({
+      engines: { node: '>=22', dsh: '>=0.2.1-rc.2 <0.4.0-0' },
+      dsh: {
+        compatibility: {
+          dsh: '>=0.2.1-rc.2 <0.2.3-0',
+          dshReleases: { '0.3.0-rc.1': 'compatible' },
+        },
+      },
+    }),
+    files,
+  )
+  assert.equal(result.ok, false)
+  assert.match(result.errors.join('\n'), /does not satisfy dsh\.compatibility\.dsh range/)
+})

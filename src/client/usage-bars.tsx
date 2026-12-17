@@ -10,13 +10,13 @@ function percentClass(percent: number): string {
   return 'oc-bar-fill'
 }
 
-function reset(iso: string | undefined): string {
+function reset(iso: string | undefined, t: (key: string) => string): string {
   if (iso === undefined) return ''
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return ''
   const delta = date.getTime() - Date.now()
   const relative = delta <= 0
-    ? 'now'
+    ? t('now')
     : delta >= 86_400_000
       ? `${Math.round(delta / 86_400_000)}d`
       : delta >= 3_600_000
@@ -25,8 +25,8 @@ function reset(iso: string | undefined): string {
   return `${date.toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })} (${relative})`
 }
 
-function Row(props: { label: string; window: UsageWindow | undefined }): ReactNode {
-  const { label, window } = props
+function Row(props: { label: string; window: UsageWindow | undefined; t: (key: string) => string }): ReactNode {
+  const { label, window, t } = props
   if (window === undefined) return null
   return (
     <div className="oc-bar-row">
@@ -36,7 +36,7 @@ function Row(props: { label: string; window: UsageWindow | undefined }): ReactNo
       </div>
       <span title={window.resetsAt === undefined ? undefined : new Date(window.resetsAt).toLocaleString()}>
         {window.percentUsed.toFixed(0)}%
-        {window.resetsAt === undefined ? '' : ` · ${reset(window.resetsAt)}`}
+        {window.resetsAt === undefined ? '' : ` · ${reset(window.resetsAt, t)}`}
       </span>
     </div>
   )
@@ -58,9 +58,9 @@ export function UsageBars(props: { usage: UsageState | null; t: (key: string) =>
           </p>
         )
         : null}
-      <Row label={t('fiveHour')} window={windows.fiveHour} />
-      <Row label={t('weekly')} window={windows.weekly} />
-      <Row label={t('monthly')} window={windows.monthly} />
+      <Row label={t('fiveHour')} window={windows.fiveHour} t={t} />
+      <Row label={t('weekly')} window={windows.weekly} t={t} />
+      <Row label={t('monthly')} window={windows.monthly} t={t} />
     </div>
   )
 }

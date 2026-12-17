@@ -113,7 +113,7 @@ export function apply(ctx: Context, config: Config): void {
   // publishing an auto-generated page for this entry. A profile without the
   // settings service keeps using the composition config `apply()` received.
   ctx.inject(['settings'], (settingsCtx) => {
-    settingsCtx.settings.configure({ auto: false }, ctx.fiber)
+    settingsCtx.effect(() => settingsCtx.settings.configure({ auto: false }, ctx.fiber))
   })
 
   ctx.inject(['commands'], (commandCtx) => {
@@ -145,6 +145,7 @@ export function apply(ctx: Context, config: Config): void {
       ],
       visibleModels: () => current().visibleModels,
       proxyUrl: () => current().proxyUrl,
+      allowCustomEndpoints: () => current().allowCustomEndpoints,
       activeAccount: () => current().activeAccount,
       filterModelsByPlan: () => current().filterModelsByPlan,
       quotaFallbackModel: () => current().quotaFallbackModel,

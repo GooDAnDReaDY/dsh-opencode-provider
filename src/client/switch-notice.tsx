@@ -1,3 +1,4 @@
+import { bestEffort } from '../best-effort.js'
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 
@@ -54,9 +55,7 @@ export function SwitchNotice({ sessionId, t }: SwitchNoticeProps): ReactNode {
           seenAt.current = event.at
           setNotice({ account: event.account, reason: event.reason, at: event.at })
         })
-        .catch((_err) => {
-          /* bestEffort: ambient notice poll failure is non-fatal */
-        })
+        .catch((error) => bestEffort('switch-notice-poll', error))
     }
     poll()
 

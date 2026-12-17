@@ -224,6 +224,7 @@ export interface CatalogStatus {
   readonly source: 'live' | 'snapshot'
   readonly count: number
   readonly fetchedAt?: number
+  readonly failedAt?: number
 }
 
 export function catalogStatus(
@@ -232,9 +233,9 @@ export function catalogStatus(
   count: number,
 ): CatalogStatus {
   const cached = catalogCache.get(`${provider}|${modelsUrlFor(provider, config)}`)
-  return cached === undefined
-    ? { source: 'snapshot', count }
-    : { source: 'live', count, fetchedAt: cached.at }
+  if (cached === undefined) return { source: 'snapshot', count }
+  if (cached.failedAt !== undefined) return { source: 'snapshot', count, failedAt: cached.failedAt }
+  return { source: 'live', count, fetchedAt: cached.at }
 }
 
 export function clearCatalogCache(): void {

@@ -1,3 +1,4 @@
+import { bestEffort } from './best-effort.js'
 import { appendFile, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -12,19 +13,6 @@ export interface RequestOutcome {
   latencyMs: number
   /** Request start; the log uses it as the event timestamp. */
   at?: number
-  ttftMs?: number
-  error?: string
-}
-
-export interface RequestRecord {
-  at: number
-  provider: string
-  model: string
-  purpose?: string
-  account?: string
-  reason?: string
-  ok?: boolean
-  latencyMs?: number
   ttftMs?: number
   error?: string
 }
@@ -131,7 +119,7 @@ export async function compactRequestLog(
     await writeFile(tmp, `${lines.slice(-keepLines).join('\n')}\n`, 'utf8')
     await rename(tmp, path)
   } catch (error) {
-    void error
+    bestEffort('request-log-compaction', error)
     // Best-effort: a failed compaction leaves the append-only log intact.
   }
 }

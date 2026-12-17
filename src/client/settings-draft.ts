@@ -7,6 +7,7 @@ export interface Draft {
   goApiBase: string
   goZenBase: string
   usageUrl: string
+  allowCustomEndpoints: boolean
   openCodeAuthEntry: string
   requestTimeoutMs: string
   streamIdleTimeoutMs: string
@@ -50,6 +51,7 @@ export function draftOf(state: HostState): Draft {
     goApiBase: state.config.goApiBase,
     goZenBase: state.config.goZenBase,
     usageUrl: state.config.usageUrl,
+    allowCustomEndpoints: state.config.allowCustomEndpoints === true,
     openCodeAuthEntry: state.config.openCodeAuthEntry,
     requestTimeoutMs: String(state.config.requestTimeoutMs),
     streamIdleTimeoutMs: String(state.config.streamIdleTimeoutMs),
@@ -116,6 +118,7 @@ export function patchOf(draft: Draft): Record<string, unknown> {
     goApiBase: draft.goApiBase.trim(),
     goZenBase: draft.goZenBase.trim(),
     usageUrl: draft.usageUrl.trim(),
+    allowCustomEndpoints: draft.allowCustomEndpoints,
     openCodeAuthEntry: draft.openCodeAuthEntry.trim(),
     requestTimeoutMs: numberOrNull(draft.requestTimeoutMs),
     streamIdleTimeoutMs: numberOrNull(draft.streamIdleTimeoutMs),

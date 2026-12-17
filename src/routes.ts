@@ -1,3 +1,4 @@
+import { bestEffort } from './best-effort.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -12,7 +13,16 @@ import { adminAllowed } from './admin-auth.ts'
 import { effectiveModel, modelVisible, clearCatalogCache, catalogStatus, catalogReleaseDate, isNewRelease, livePricingFor } from './catalog.ts'
 import { readModelAnalytics, type AnalyticsReport } from './analytics.ts'
 import { authorityHostname, isLocalHostname, sameOrigin } from './local-host.ts'
-import { NS, type Config, type ResolvedConfig } from './config.ts'
+import { isAllowedEndpoint } from './endpoint-policy.ts'
+import {
+  DEFAULT_API_BASE,
+  DEFAULT_GO_API_BASE,
+  DEFAULT_GO_ZEN_BASE,
+  DEFAULT_USAGE_URL,
+  NS,
+  type Config,
+  type ResolvedConfig,
+} from './config.ts'
 import { addManagedCredentialRef, readManagedCredentialRefs, removeManagedCredentialRef } from './managed-credentials.ts'
 import { CONSOLE_PROVIDER, GO_PROVIDER } from './provider-ids.ts'
 import { normalizeProxyUrl, normalizeProxyUsername } from './proxy.ts'
@@ -22,220 +32,49 @@ import { readOpenCodeAuthKey, listOpenCodeAuthEntries, type KeyPool } from './cr
 import type { RequestHeatmap } from './request-log.ts'
 import { limitsFor } from './subscription-limits.ts'
 import type { UsageKeyStatus, UsageReader } from './usage.ts'
+import {
+  MAX_BODY_BYTES,
+  errorJson,
+  fail,
+  json,
+  allowedOrigin,
+  trustedHost,
+  writeOrigin,
+  readJson,
+  requirePost,
+  getSettings,
+  getCredentials,
+  ownedCredentialRefs,
+  settingsRevision,
+  validateEndpoint,
+  PLUGIN_REF_PATTERN,
+  refAllowed,
+} from './route-guard.ts'
+import type { RouteDeps, UsageValue } from './route-guard.ts'
+import { HttpError, statusToCode } from './route-guard.ts'
 
-const MAX_BODY_BYTES = 256 * 1024
+export type { RouteDeps, UsageValue } from './route-guard.ts'
+export { HttpError, statusToCode } from './route-guard.ts'
 
-export interface RouteDeps {
-  readonly config: () => ResolvedConfig
-  readonly adapter: OpenCodeAdapter
-  readonly pool: KeyPool
-  readonly usage: UsageReader
-  readonly analytics?: (days: number) => Promise<AnalyticsReport>
-  readonly heatmap?: (days: number) => Promise<RequestHeatmap>
-  readonly refreshTui?: () => void
-  readonly syncRoutes?: () => void
-  readonly adminToken?: () => string
-  readonly warn?: (message: string) => void
-  /** Test seam; defaults to the local managed-credentials registry. */
-  readonly managedPath?: string
-}
-
-type UsageValue = Awaited<ReturnType<UsageReader>> | null
-
-export class HttpError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string) {
-    super(message)
-  }
-}
-
-export function statusToCode(status: number): string {
-  switch (status) {
-    case 400: return 'BAD_REQUEST'
-    case 401: return 'UNAUTHORIZED'
-    case 403: return 'FORBIDDEN'
-    case 404: return 'NOT_FOUND'
-    case 405: return 'METHOD_NOT_ALLOWED'
-    case 409: return 'CONFLICT'
-    case 413: return 'PAYLOAD_TOO_LARGE'
-    case 415: return 'UNSUPPORTED_MEDIA_TYPE'
-    case 503: return 'SERVICE_UNAVAILABLE'
-    default: return 'INTERNAL_ERROR'
-  }
-}
-
-function errorJson(res: ServerResponse, status: number, error: string, code?: string, extra?: Record<string, unknown>): void {
-  json(res, status, {
-    error,
-    code: code ?? statusToCode(status),
-    ...extra,
-  })
-}
-
-function fail(res: ServerResponse, error: unknown, fallback: string, fallbackCode?: string): void {
-  const status = error instanceof HttpError ? error.status : 500
-  const message = error instanceof HttpError ? error.message : fallback
-  const code = error instanceof HttpError
-    ? (error.code ?? statusToCode(status))
-    : (fallbackCode ?? 'INTERNAL_ERROR')
-  errorJson(res, status, message, code)
-}
-
-function json(res: ServerResponse, status: number, value: unknown): void {
-  res.statusCode = status
-  res.setHeader('content-type', 'application/json; charset=utf-8')
-  res.setHeader('cache-control', 'no-store')
-  res.end(JSON.stringify(value))
-}
-
-function allowedOrigin(req: IncomingMessage): boolean {
-  const site = req.headers['sec-fetch-site']
-  if (site !== undefined && site !== 'same-origin' && site !== 'none') {
-    return false
-  }
-  const host = req.headers.host
-  if (host === undefined || host === '') return false
-  const origin = req.headers.origin
-  if (origin !== undefined && origin !== '' && !sameOrigin(host, origin)) {
-    return false
-  }
-  const referer = req.headers.referer
-  if (referer !== undefined && referer !== '' && !sameOrigin(host, referer)) {
-    return false
-  }
-  return true
-}
-
-/**
- * DNS rebinding keeps the browser's `Host` pointing at the attacker's name
- * while the socket reaches loopback. A trusted Host must therefore be either
- * loopback or one of this machine's literal interface addresses; a hostname
- * cannot pass on same-origin checks alone.
- */
-function trustedHost(req: IncomingMessage): boolean {
-  const hostname = authorityHostname(req.headers.host)
-  return hostname !== undefined && isLocalHostname(hostname)
-}
-
-function writeOrigin(req: IncomingMessage): boolean {
-  const host = req.headers.host
-  const source = req.headers.origin ?? req.headers.referer
-  if (host === undefined || source === undefined || source === '') return false
-  return sameOrigin(host, source)
-}
-
-async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of req) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    size += buffer.length
-    if (size > MAX_BODY_BYTES) throw new HttpError(413, 'payload too large', 'PAYLOAD_TOO_LARGE')
-    chunks.push(buffer)
-  }
-  if (size === 0) return {}
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown
-  } catch {
-    throw new HttpError(400, 'invalid JSON body', 'BAD_REQUEST')
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new HttpError(400, 'body must be a JSON object', 'BAD_REQUEST')
-  }
-  return parsed as Record<string, unknown>
-}
-
-function requirePost(req: IncomingMessage, res: ServerResponse): boolean {
-  if (req.method !== 'POST') {
-    errorJson(res, 405, 'POST required', 'METHOD_NOT_ALLOWED')
-    return false
-  }
-  if (!trustedHost(req)) {
-    errorJson(res, 403, 'non-local Host refused', 'FORBIDDEN')
-    return false
-  }
-  if (!writeOrigin(req)) {
-    errorJson(res, 403, 'same-origin Origin or Referer required', 'FORBIDDEN')
-    return false
-  }
-  const site = req.headers['sec-fetch-site']
-  if (site !== undefined && site !== 'same-origin' && site !== 'none') {
-    errorJson(res, 403, 'cross-site request refused', 'FORBIDDEN')
-    return false
-  }
-  const type = req.headers['content-type'] ?? ''
-  if (!type.includes('application/json')) {
-    errorJson(res, 415, 'application/json required', 'UNSUPPORTED_MEDIA_TYPE')
-    return false
-  }
-  return true
-}
-
-function getSettings(ctx: Context): { describe?: (options?: { redactSecrets?: boolean }) => Array<{ ns: string; revision?: number }>; mutate?: (ns: string, ops: Array<{ op: 'set' | 'unset'; path: string[]; value?: unknown }>, revision?: number) => Promise<void>; writable?: boolean } | undefined {
-  return ctx.get('settings') as never
-}
-
-function getCredentials(ctx: Context): CredentialProvider | undefined {
-  return ctx.get('credentials') as CredentialProvider | undefined
-}
-
-function ownedCredentialRefs(config: ResolvedConfig): Set<string> {
-  return new Set([
-    config.apiKeyEnv,
-    config.proxyPasswordRef,
-    ...config.accounts
-      .map((account) => typeof account.apiKeyEnv === 'string' ? account.apiKeyEnv.trim() : '')
-      .filter((ref) => ref !== ''),
-  ])
-}
-
-function settingsRevision(ctx: Context): number | undefined {
-  const settings = getSettings(ctx)
-  try {
-    return settings?.describe?.({ redactSecrets: true }).find((row) => row.ns === NS)?.revision
-  } catch {
-    return undefined
-  }
-}
-
-function validateEndpoint(value: unknown, allowCustom: boolean): string {
-  if (typeof value !== 'string' || value.trim() === '') return ''
-  let url: URL
-  try {
-    url = new URL(value.trim())
-  } catch {
-    throw new HttpError(400, 'endpoint must be a valid URL')
-  }
-  const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '::1'
-  if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) {
-    throw new HttpError(400, 'endpoint must use https://')
-  }
-  const opencode = url.hostname === 'opencode.ai' || url.hostname.endsWith('.opencode.ai')
-  if (!allowCustom && !opencode) {
-    throw new HttpError(400, 'custom endpoints require allowCustomEndpoints')
-  }
-  return url.href
-}
-
-/** Credential refs this plugin may write to or resolve from request input. */
-const PLUGIN_REF_PATTERN = /^OPENCODE_[A-Z0-9_]*$/
-
-function refAllowed(value: unknown, allowed: ReadonlySet<string>): value is string {
-  if (typeof value !== 'string') return false
-  const ref = value.trim()
-  if (ref === '') return false
-  return allowed.has(ref) || PLUGIN_REF_PATTERN.test(ref)
-}
 
 function configOps(
   patch: Record<string, unknown>,
-  allowCustomEndpoints: boolean,
+  current: ResolvedConfig,
   allowedRefs: ReadonlySet<string>,
 ): Array<{ op: 'set' | 'unset'; path: string[]; value?: unknown }> {
+  const allowCustomEndpoints = current.allowCustomEndpoints
   const ops: Array<{ op: 'set' | 'unset'; path: string[]; value?: unknown }> = []
   const set = (field: keyof Config, value: unknown): void => {
     if (value === null || value === undefined) ops.push({ op: 'unset', path: [field] })
     else ops.push({ op: 'set', path: [field], value })
+  }
+  const normalizedProxy = (field: 'proxyUrl' | 'proxyUsername', value: unknown): string => {
+    try {
+      const text = typeof value === 'string' ? value : ''
+      return field === 'proxyUrl' ? normalizeProxyUrl(text) : normalizeProxyUsername(text)
+    } catch (error) {
+      throw new HttpError(400, error instanceof Error ? error.message : 'invalid proxy settings', 'BAD_REQUEST')
+    }
   }
   if ('apiKeyEnv' in patch) {
     const value = patch.apiKeyEnv
@@ -258,8 +97,8 @@ function configOps(
   if ('maxRequestImageBytes' in patch) set('maxRequestImageBytes', patch.maxRequestImageBytes)
   if ('requestImagePixelBudget' in patch) set('requestImagePixelBudget', patch.requestImagePixelBudget)
   if ('requestImageMaxBytes' in patch) set('requestImageMaxBytes', patch.requestImageMaxBytes)
-  if ('proxyUrl' in patch) set('proxyUrl', normalizeProxyUrl(typeof patch.proxyUrl === 'string' ? patch.proxyUrl : ''))
-  if ('proxyUsername' in patch) set('proxyUsername', normalizeProxyUsername(typeof patch.proxyUsername === 'string' ? patch.proxyUsername : ''))
+  if ('proxyUrl' in patch) set('proxyUrl', normalizedProxy('proxyUrl', patch.proxyUrl))
+  if ('proxyUsername' in patch) set('proxyUsername', normalizedProxy('proxyUsername', patch.proxyUsername))
   if ('proxyPasswordRef' in patch) {
     const value = patch.proxyPasswordRef
     if (value !== null && value !== undefined && !refAllowed(value, allowedRefs)) {
@@ -280,8 +119,29 @@ function configOps(
   if ('maxOutputTokens' in patch) set('maxOutputTokens', patch.maxOutputTokens)
   if ('maxOutputTokensOverrides' in patch) set('maxOutputTokensOverrides', cleanNonNegativeNumberRecord(patch.maxOutputTokensOverrides))
   if ('accounts' in patch) {
-    const accounts = cleanAccounts(patch.accounts).filter((account) =>
-      account.apiKeyEnv === '' || refAllowed(account.apiKeyEnv, allowedRefs))
+    const incoming = cleanAccounts(patch.accounts)
+    const existingAccounts = current.accounts.map((account, index) => ({
+      label: typeof account.label === 'string' && account.label.trim() !== ''
+        ? account.label.trim()
+        : `account-${index + 2}`,
+      ref: typeof account.apiKeyEnv === 'string' ? account.apiKeyEnv.trim() : '',
+      apiKey: typeof account.apiKey === 'string' && account.apiKey.trim() !== '' ? account.apiKey : '',
+    }))
+    const accounts: Array<{ label: string; apiKeyEnv: string; apiKey?: string }> = []
+    for (const account of incoming) {
+      if (account.apiKeyEnv !== '' && !refAllowed(account.apiKeyEnv, allowedRefs)) {
+        throw new HttpError(400, `account credential ref is not allowed: ${account.apiKeyEnv}`, 'BAD_REQUEST')
+      }
+      const sameIdentity = existingAccounts.find((entry) =>
+        entry.label === account.label && entry.ref === account.apiKeyEnv)
+      const sameRef = existingAccounts.filter((entry) => entry.ref === account.apiKeyEnv)
+      const incomingRefCount = incoming.filter((entry) => entry.apiKeyEnv === account.apiKeyEnv).length
+      const match = sameIdentity ?? (sameRef.length === 1 && incomingRefCount === 1 ? sameRef[0] : undefined)
+      accounts.push({
+        ...account,
+        ...(match === undefined || match.apiKey === '' ? {} : { apiKey: match.apiKey }),
+      })
+    }
     set('accounts', accounts)
   }
   if ('modelAccountRules' in patch) set('modelAccountRules', cleanModelAccountRules(patch.modelAccountRules))
@@ -296,6 +156,27 @@ function configOps(
   if ('showSidebarQuota' in patch) set('showSidebarQuota', patch.showSidebarQuota === true)
   if ('showSwitchNotice' in patch) set('showSwitchNotice', patch.showSwitchNotice === true)
   if ('userAgent' in patch) set('userAgent', patch.userAgent)
+  const nextAllowCustom = 'allowCustomEndpoints' in patch
+    ? patch.allowCustomEndpoints === true
+    : current.allowCustomEndpoints
+  if (!nextAllowCustom) {
+    // The opt-in is mandatory for any non-opencode.ai endpoint at runtime too.
+    // Disabling it is safe only after every endpoint is back on an allowed host.
+    const endpoints: Array<[keyof Config, string, string]> = [
+      ['apiBase', current.apiBase, DEFAULT_API_BASE],
+      ['goApiBase', current.goApiBase, DEFAULT_GO_API_BASE],
+      ['goZenBase', current.goZenBase, DEFAULT_GO_ZEN_BASE],
+      ['usageUrl', current.usageUrl, DEFAULT_USAGE_URL],
+    ]
+    for (const [field, currentValue, fallback] of endpoints) {
+      const configured = field in patch
+        ? validateEndpoint(patch[field as string], true) || fallback
+        : currentValue
+      if (!isAllowedEndpoint(configured, false)) {
+        throw new HttpError(400, 'clear custom endpoints before disabling allowCustomEndpoints', 'BAD_REQUEST')
+      }
+    }
+  }
   return ops
 }
 
@@ -315,7 +196,7 @@ async function buildState(ctx: Context, deps: RouteDeps): Promise<Record<string,
         ...(info.source === undefined ? {} : { source: info.source }),
       }
     } catch (error) {
-      void error
+      bestEffort('routes-credential-reference', error)
       // An invalid reference is reported as unconfigured.
     }
   }
@@ -389,7 +270,7 @@ async function buildState(ctx: Context, deps: RouteDeps): Promise<Record<string,
         configured = info.configured
         source = info.source ?? ''
       } catch (error) {
-        void error
+        bestEffort('routes-credential-reference', error)
         // An invalid reference is reported as unconfigured.
       }
     }
@@ -618,7 +499,7 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
       ])
       // Enabling custom endpoints is a separate write: a patch cannot both
       // repoint an endpoint and opt out of the opencode.ai restriction.
-      const ops = configOps(patch, deps.config().allowCustomEndpoints, allowedRefs)
+      const ops = configOps(patch, deps.config(), allowedRefs)
       if (ops.length === 0) {
         errorJson(res, 400, 'no known fields in patch', 'BAD_REQUEST')
         return
@@ -634,6 +515,15 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
     } catch (error) {
       if (error instanceof HttpError) {
         fail(res, error, 'config write failed')
+        return
+      }
+      if (typeof (error as { code?: unknown }).code === 'string'
+        && (error as { code: string }).code === 'SETTINGS_CONFLICT') {
+        errorJson(res, 409, 'settings revision conflict', 'SETTINGS_CONFLICT')
+        return
+      }
+      if (error instanceof TypeError || (error instanceof Error && error.name === 'ValidationError')) {
+        errorJson(res, 400, 'invalid settings value', 'BAD_REQUEST')
         return
       }
       const message = error instanceof Error ? error.message : 'config write failed'
@@ -690,18 +580,11 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
         return
       }
       const currentConfig = deps.config()
-      const stillUsed = new Set([
-        currentConfig.apiKeyEnv,
-        currentConfig.proxyPasswordRef,
-        ...currentConfig.accounts
-          .map((account) => typeof account.apiKeyEnv === 'string' ? account.apiKeyEnv.trim() : '')
-          .filter((ref) => ref !== ''),
-      ])
       const auxiliaryUsing = currentConfig.accounts
         .map((account) => typeof account.apiKeyEnv === 'string' ? account.apiKeyEnv.trim() : '')
         .filter((ref) => ref !== '')
       const isSharedWithAuxiliary = auxiliaryUsing.includes(refName) || currentConfig.proxyPasswordRef === refName
-      if (body.ref !== undefined ? stillUsed.has(refName) : isSharedWithAuxiliary) {
+      if (isSharedWithAuxiliary) {
         errorJson(res, 400, 'credential ref is still in use by another account', 'BAD_REQUEST')
         return
       }
@@ -768,7 +651,11 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
       const ref = typeof body.ref === 'string' && body.ref.trim() !== ''
         ? body.ref.trim()
         : deps.config().apiKeyEnv
-      if (!ownedCredentialRefs(deps.config()).has(ref)) {
+      const allowedRefs = new Set([
+        ...ownedCredentialRefs(deps.config()),
+        ...await readManagedCredentialRefs(deps.managedPath),
+      ])
+      if (!refAllowed(ref, allowedRefs)) {
         errorJson(res, 400, 'credential ref is not owned by this plugin', 'BAD_REQUEST')
         return
       }
@@ -843,7 +730,9 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
       errorJson(res, 400, error instanceof Error ? error.message : 'invalid body', 'BAD_REQUEST')
       return
     }
-    const provider = body.provider === CONSOLE_PROVIDER ? CONSOLE_PROVIDER : GO_PROVIDER
+    const provider = body.provider === CONSOLE_PROVIDER || body.provider === GO_PROVIDER
+      ? body.provider
+      : deps.config().goEnabled ? GO_PROVIDER : CONSOLE_PROVIDER
     let model = typeof body.model === 'string' ? body.model.trim() : ''
     if (model === '') {
       const listed = await deps.adapter.listModels(provider, { unfiltered: true }).catch((error) => {
