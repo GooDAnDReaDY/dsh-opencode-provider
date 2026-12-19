@@ -1,4 +1,8 @@
 # Changelog
+## 0.5.53 (2026-12-19)
+
+- DSH 0.3 Desktop (#228): write routes and one-click updater accept admitted owner Peer from DSH 0.3 WebServer for shell-forwarded requests; legacy origin/Host guards remain.
+
 
 ## [0.5.52] — 2026-12-17
 

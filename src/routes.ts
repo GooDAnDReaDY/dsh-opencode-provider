@@ -364,21 +364,22 @@ async function buildState(ctx: Context, deps: RouteDeps): Promise<Record<string,
 export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void {
   const disposers: Array<() => void> = []
 
-  const route = (path: string, handler: WebRoute['handler']): void => {
+  type PeerHandler = (req: IncomingMessage, res: ServerResponse, peer?: unknown) => unknown
+  const route = (path: string, handler: PeerHandler): void => {
     disposers.push(web.register({
       kind: 'exact',
       path,
-      handler: async (req, res) => {
+      handler: (async (req: IncomingMessage, res: ServerResponse, peer?: unknown) => {
         if (!adminAllowed(req, deps.adminToken?.() ?? '')) {
           errorJson(res, 401, 'admin token required', 'ADMIN_TOKEN_REQUIRED', { authRequired: true })
           return
         }
-        await handler(req, res)
-      },
+        await handler(req, res, peer)
+      }) as unknown as WebRoute['handler'],
     }))
   }
 
-  route('/dsh-opencode/state', async (req, res) => {
+  route('/dsh-opencode/state', async (req, res, peer) => {
     if (req.method !== 'GET') {
       errorJson(res, 405, 'GET required', 'METHOD_NOT_ALLOWED')
       return
@@ -398,7 +399,7 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
     }
   })
 
-  route('/dsh-opencode/notices', async (req, res) => {
+  route('/dsh-opencode/notices', async (req, res, peer) => {
     if (req.method !== 'GET') {
       errorJson(res, 405, 'GET required', 'METHOD_NOT_ALLOWED')
       return
@@ -418,7 +419,7 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
     })
   })
 
-  route('/dsh-opencode/health', async (req, res) => {
+  route('/dsh-opencode/health', async (req, res, peer) => {
     if (req.method !== 'GET') {
       errorJson(res, 405, 'GET required', 'METHOD_NOT_ALLOWED')
       return
@@ -448,7 +449,7 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
     }
   })
 
-  route('/dsh-opencode/analytics', async (req, res) => {
+  route('/dsh-opencode/analytics', async (req, res, peer) => {
     if (req.method !== 'GET') {
       errorJson(res, 405, 'GET required', 'METHOD_NOT_ALLOWED')
       return
@@ -477,8 +478,8 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
     }
   })
 
-  route('/dsh-opencode/config', async (req, res) => {
-    if (!requirePost(req, res)) return
+  route('/dsh-opencode/config', async (req, res, peer) => {
+    if (!requirePost(req, res, peer)) return
     const settings = getSettings(ctx)
     if (settings?.mutate === undefined) {
       errorJson(res, 503, 'settings service unavailable', 'SERVICE_UNAVAILABLE')
@@ -532,8 +533,8 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
     }
   })
 
-  route('/dsh-opencode/key', async (req, res) => {
-    if (!requirePost(req, res)) return
+  route('/dsh-opencode/key', async (req, res, peer) => {
+    if (!requirePost(req, res, peer)) return
     const credentials = getCredentials(ctx)
     if (credentials === undefined) {
       errorJson(res, 503, 'credentials service unavailable', 'SERVICE_UNAVAILABLE')
@@ -561,8 +562,8 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
     }
   })
 
-  route('/dsh-opencode/key/clear', async (req, res) => {
-    if (!requirePost(req, res)) return
+  route('/dsh-opencode/key/clear', async (req, res, peer) => {
+    if (!requirePost(req, res, peer)) return
     const credentials = getCredentials(ctx)
     if (credentials === undefined) {
       errorJson(res, 503, 'credentials service unavailable', 'SERVICE_UNAVAILABLE')
@@ -596,8 +597,8 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
     }
   })
 
-  route('/dsh-opencode/proxy-password', async (req, res) => {
-    if (!requirePost(req, res)) return
+  route('/dsh-opencode/proxy-password', async (req, res, peer) => {
+    if (!requirePost(req, res, peer)) return
     const credentials = getCredentials(ctx)
     if (credentials === undefined) {
       errorJson(res, 503, 'credentials service unavailable', 'SERVICE_UNAVAILABLE')
@@ -619,8 +620,8 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
     }
   })
 
-  route('/dsh-opencode/proxy-password/clear', async (req, res) => {
-    if (!requirePost(req, res)) return
+  route('/dsh-opencode/proxy-password/clear', async (req, res, peer) => {
+    if (!requirePost(req, res, peer)) return
     const credentials = getCredentials(ctx)
     if (credentials === undefined) {
       errorJson(res, 503, 'credentials service unavailable', 'SERVICE_UNAVAILABLE')
@@ -636,8 +637,8 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
     }
   })
 
-  route('/dsh-opencode/auth-import', async (req, res) => {
-    if (!requirePost(req, res)) return
+  route('/dsh-opencode/auth-import', async (req, res, peer) => {
+    if (!requirePost(req, res, peer)) return
     const credentials = getCredentials(ctx)
     if (credentials === undefined) {
       errorJson(res, 503, 'credentials service unavailable', 'SERVICE_UNAVAILABLE')
@@ -672,8 +673,8 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
     }
   })
 
-  route('/dsh-opencode/refresh', async (req, res) => {
-    if (!requirePost(req, res)) return
+  route('/dsh-opencode/refresh', async (req, res, peer) => {
+    if (!requirePost(req, res, peer)) return
     deps.usage.clear()
     try {
       json(res, 200, await buildState(ctx, deps))
@@ -682,8 +683,8 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
     }
   })
 
-  route('/dsh-opencode/accounts/check', async (req, res) => {
-    if (!requirePost(req, res)) return
+  route('/dsh-opencode/accounts/check', async (req, res, peer) => {
+    if (!requirePost(req, res, peer)) return
     try {
       const body = await readJson(req)
       const label = typeof body.label === 'string' && body.label.trim() !== ''
@@ -711,8 +712,8 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
     }
   })
 
-  route('/dsh-opencode/models/refresh', async (req, res) => {
-    if (!requirePost(req, res)) return
+  route('/dsh-opencode/models/refresh', async (req, res, peer) => {
+    if (!requirePost(req, res, peer)) return
     clearCatalogCache()
     try {
       json(res, 200, await buildState(ctx, deps))
@@ -721,8 +722,8 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
     }
   })
 
-  route('/dsh-opencode/test', async (req, res) => {
-    if (!requirePost(req, res)) return
+  route('/dsh-opencode/test', async (req, res, peer) => {
+    if (!requirePost(req, res, peer)) return
     let body: Record<string, unknown>
     try {
       body = await readJson(req)

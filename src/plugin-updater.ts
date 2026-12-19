@@ -91,9 +91,14 @@ function isLoopback(value: string | undefined): boolean {
   return value !== undefined && isLoopbackHostname(value)
 }
 
-export function isTrustedUpdateRequest(request: Request): boolean {
+function ownerPeer(peer: unknown): boolean {
+  return Boolean(peer) && (peer as { principal?: { kind?: string } }).principal?.kind === 'owner'
+}
+
+export function isTrustedUpdateRequest(request: Request, peer?: unknown): boolean {
   if (header(request, UPDATE_HEADER) !== '1') return false
   if (!isLoopback(request.socket?.remoteAddress)) return false
+  if (peer !== undefined) return ownerPeer(peer)
   const site = header(request, 'sec-fetch-site')
   if (site !== undefined && site !== 'same-origin') return false
   const origin = header(request, 'origin')
@@ -340,7 +345,10 @@ export function registerPluginUpdater(ctx: Context, options: PluginUpdaterOption
   return host.webServer.register({
     kind: 'exact',
     path: options.endpoint,
-    handler: async (request, response) => {
+    handler: async (...args: any[]) => {
+      const request = args[0]
+      const response = args[1]
+      const peer = args[2]
       try {
         if (!adminAllowed(request, options.adminToken?.() ?? '')) {
           json(response, 401, { error: 'Admin token required.' })
@@ -365,7 +373,7 @@ export function registerPluginUpdater(ctx: Context, options: PluginUpdaterOption
           response.end()
           return
         }
-        if (!isTrustedUpdateRequest(request)) {
+        if (!isTrustedUpdateRequest(request, peer)) {
           json(response, 403, { error: 'Rejected non-local or cross-origin update request.' })
           return
         }

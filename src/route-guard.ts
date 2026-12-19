@@ -143,7 +143,7 @@ export async function readJson(req: IncomingMessage): Promise<Record<string, unk
   return parsed as Record<string, unknown>
 }
 
-export function requirePost(req: IncomingMessage, res: ServerResponse): boolean {
+export function requirePost(req: IncomingMessage, res: ServerResponse, peer?: unknown): boolean {
   if (req.method !== 'POST') {
     errorJson(res, 405, 'POST required', 'METHOD_NOT_ALLOWED')
     return false
@@ -152,7 +152,15 @@ export function requirePost(req: IncomingMessage, res: ServerResponse): boolean 
     errorJson(res, 403, 'non-local Host refused', 'FORBIDDEN')
     return false
   }
-  if (!writeOrigin(req)) {
+  if (peer !== undefined) {
+    const owner = Boolean(peer) && (peer as { principal?: { kind?: string } }).principal?.kind === 'owner'
+    const remote = String(req.socket?.remoteAddress || '').toLowerCase()
+    const loopback = remote === '::1' || remote.startsWith('127.') || remote.startsWith('::ffff:127.')
+    if (!owner || !loopback) {
+      errorJson(res, 403, 'same-origin Origin or Referer required', 'FORBIDDEN')
+      return false
+    }
+  } else if (!writeOrigin(req)) {
     errorJson(res, 403, 'same-origin Origin or Referer required', 'FORBIDDEN')
     return false
   }
