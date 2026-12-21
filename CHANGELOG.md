@@ -1,4 +1,9 @@
 # Changelog
+## 0.5.54 (2026-12-21)
+
+- fix(catalog): refresh the generated `models.dev` OpenCode snapshot (53 models) and the OpenCode Go limits table (current 32-model official page). `deepseek-v4.1-flash-fast` now resolves with 1,000,000 context, `low`/`high`/`max` reasoning efforts, text+image input modalities, and Go limits (GitHub #6, #231).
+- fix(updater): resolve the profile directory from `DSH_HOME`, named profile or explicit directory, align spawned CLI `cwd`/`--profile`/`DSH_HOME`/`DSH_PROFILE_DIR`, and disable automatic installation on profile-name/directory conflicts (#230).
+
 ## 0.5.53 (2026-12-19)
 
 - DSH 0.3 Desktop (#228): write routes and one-click updater accept admitted owner Peer from DSH 0.3 WebServer for shell-forwarded requests; legacy origin/Host guards remain.

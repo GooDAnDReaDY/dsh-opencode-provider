@@ -16,6 +16,29 @@ export interface OpenCodeModelMeta {
 }
 
 export const GENERATED_MODELS: Record<string, OpenCodeModelMeta> = {
+  "beam-contributor": {
+    "id": "beam-contributor",
+    "name": "Beam Contributor",
+    "transport": "openai-chat",
+    "contextWindow": 1048576,
+    "maxTokens": 131072,
+    "input": [
+      "text"
+    ],
+    "reasoning": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "free": true,
+    "cost": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0
+    }
+  },
   "beam-free": {
     "id": "beam-free",
     "name": "Beam Free",
@@ -86,9 +109,34 @@ export const GENERATED_MODELS: Record<string, OpenCodeModelMeta> = {
       "cacheRead": 0.01
     }
   },
+  "crouton-alpha-free": {
+    "id": "crouton-alpha-free",
+    "name": "Crouton Alpha Free",
+    "transport": "openai-responses",
+    "contextWindow": 1048576,
+    "maxTokens": 270000,
+    "input": [
+      "text",
+      "image"
+    ],
+    "reasoning": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "free": true,
+    "cost": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0
+    }
+  },
   "deepseek-v4-pro": {
     "id": "deepseek-v4-pro",
-    "name": "DeepSeek V4 Pro (New)",
+    "name": "DeepSeek V4 Pro",
     "transport": "openai-chat",
     "contextWindow": 1000000,
     "maxTokens": 384000,
@@ -108,7 +156,7 @@ export const GENERATED_MODELS: Record<string, OpenCodeModelMeta> = {
   },
   "deepseek-v4.1-flash": {
     "id": "deepseek-v4.1-flash",
-    "name": "DeepSeek V4.1 Flash",
+    "name": "DeepSeek V4.1 Flash 1214",
     "transport": "openai-chat",
     "contextWindow": 1000000,
     "maxTokens": 384000,
@@ -126,6 +174,50 @@ export const GENERATED_MODELS: Record<string, OpenCodeModelMeta> = {
       "input": 0.15,
       "output": 0.6,
       "cacheRead": 0.003
+    }
+  },
+  "deepseek-v4.1-flash-fast": {
+    "id": "deepseek-v4.1-flash-fast",
+    "name": "DeepSeek V4.1 Flash 1214 Fast",
+    "transport": "openai-chat",
+    "contextWindow": 1000000,
+    "maxTokens": 384000,
+    "input": [
+      "text",
+      "image"
+    ],
+    "reasoning": [
+      "low",
+      "high",
+      "max"
+    ],
+    "free": false,
+    "cost": {
+      "input": 0.3,
+      "output": 1.2,
+      "cacheRead": 0.006
+    }
+  },
+  "gemini-4-argon": {
+    "id": "gemini-4-argon",
+    "name": "Gemini 4 Argon",
+    "transport": "google",
+    "contextWindow": 1048576,
+    "maxTokens": 65536,
+    "input": [
+      "text",
+      "image"
+    ],
+    "reasoning": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "free": false,
+    "cost": {
+      "input": 4,
+      "output": 20,
+      "cacheRead": 0.2
     }
   },
   "gemini-4-argon-contributor": {
@@ -191,6 +283,27 @@ export const GENERATED_MODELS: Record<string, OpenCodeModelMeta> = {
       "cacheRead": 0.26
     }
   },
+  "glm-5.3-fast": {
+    "id": "glm-5.3-fast",
+    "name": "GLM-5.3 Fast",
+    "transport": "openai-chat",
+    "contextWindow": 1000000,
+    "maxTokens": 131072,
+    "input": [
+      "text"
+    ],
+    "reasoning": [
+      "low",
+      "high",
+      "max"
+    ],
+    "free": false,
+    "cost": {
+      "input": 2.8,
+      "output": 8.8,
+      "cacheRead": 0.52
+    }
+  },
   "glm-5.3-flash": {
     "id": "glm-5.3-flash",
     "name": "GLM-5.3-Flash",
@@ -211,6 +324,28 @@ export const GENERATED_MODELS: Record<string, OpenCodeModelMeta> = {
       "input": 0.15,
       "output": 0.5,
       "cacheRead": 0.03
+    }
+  },
+  "glm-5.4": {
+    "id": "glm-5.4",
+    "name": "GLM-5.4",
+    "transport": "openai-chat",
+    "contextWindow": 1000000,
+    "maxTokens": 131072,
+    "input": [
+      "text",
+      "image"
+    ],
+    "reasoning": [
+      "low",
+      "high",
+      "max"
+    ],
+    "free": false,
+    "cost": {
+      "input": 1.4,
+      "output": 4.4,
+      "cacheRead": 0.26
     }
   },
   "gpt-5.6-luna": {
@@ -284,6 +419,29 @@ export const GENERATED_MODELS: Record<string, OpenCodeModelMeta> = {
       "cacheRead": 0.5
     }
   },
+  "hungerg-free": {
+    "id": "hungerg-free",
+    "name": "HungerG Free",
+    "transport": "openai-chat",
+    "contextWindow": 1000000,
+    "maxTokens": 65536,
+    "input": [
+      "text",
+      "image"
+    ],
+    "reasoning": [
+      "off",
+      "low",
+      "medium",
+      "high"
+    ],
+    "free": true,
+    "cost": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0
+    }
+  },
   "hy3": {
     "id": "hy3",
     "name": "Hy3",
@@ -304,12 +462,52 @@ export const GENERATED_MODELS: Record<string, OpenCodeModelMeta> = {
       "cacheRead": 0.035
     }
   },
+  "hy4": {
+    "id": "hy4",
+    "name": "Hy4",
+    "transport": "openai-chat",
+    "contextWindow": 1048576,
+    "maxTokens": 65536,
+    "input": [
+      "text",
+      "image"
+    ],
+    "reasoning": [
+      "high"
+    ],
+    "free": false,
+    "cost": {
+      "input": 0.834,
+      "output": 2.501,
+      "cacheRead": 0.042
+    }
+  },
+  "hy4-flash": {
+    "id": "hy4-flash",
+    "name": "Hy4 flash",
+    "transport": "openai-chat",
+    "contextWindow": 1048576,
+    "maxTokens": 65536,
+    "input": [
+      "text",
+      "image"
+    ],
+    "reasoning": [
+      "high"
+    ],
+    "free": false,
+    "cost": {
+      "input": 0.07,
+      "output": 0.281,
+      "cacheRead": 0.003
+    }
+  },
   "hy4-preview": {
     "id": "hy4-preview",
     "name": "Hy4 preview",
     "transport": "openai-chat",
-    "contextWindow": 1024000,
-    "maxTokens": 64000,
+    "contextWindow": 1048576,
+    "maxTokens": 65536,
     "input": [
       "text"
     ],
@@ -323,15 +521,14 @@ export const GENERATED_MODELS: Record<string, OpenCodeModelMeta> = {
       "cacheRead": 0.042
     }
   },
-  "kimi-k2.7-code": {
-    "id": "kimi-k2.7-code",
-    "name": "Kimi K2.7 Code",
+  "iceman-contributor-free": {
+    "id": "iceman-contributor-free",
+    "name": "Iceman Contributor Free",
     "transport": "openai-chat",
-    "contextWindow": 262144,
-    "maxTokens": 262144,
+    "contextWindow": 1048576,
+    "maxTokens": 131072,
     "input": [
-      "text",
-      "image"
+      "text"
     ],
     "reasoning": [
       "off",
@@ -339,11 +536,11 @@ export const GENERATED_MODELS: Record<string, OpenCodeModelMeta> = {
       "medium",
       "high"
     ],
-    "free": false,
+    "free": true,
     "cost": {
-      "input": 0.95,
-      "output": 4,
-      "cacheRead": 0.19
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0
     }
   },
   "kimi-k3": {
@@ -351,7 +548,7 @@ export const GENERATED_MODELS: Record<string, OpenCodeModelMeta> = {
     "name": "Kimi K3",
     "transport": "openai-chat",
     "contextWindow": 1048576,
-    "maxTokens": 131072,
+    "maxTokens": 1048576,
     "input": [
       "text",
       "image"
@@ -364,6 +561,50 @@ export const GENERATED_MODELS: Record<string, OpenCodeModelMeta> = {
       "input": 3,
       "output": 15,
       "cacheRead": 0.3
+    }
+  },
+  "kimi-k3.1-pro": {
+    "id": "kimi-k3.1-pro",
+    "name": "Kimi K3.1 Pro",
+    "transport": "openai-chat",
+    "contextWindow": 1048576,
+    "maxTokens": 1048576,
+    "input": [
+      "text",
+      "image"
+    ],
+    "reasoning": [
+      "low",
+      "high",
+      "max"
+    ],
+    "free": false,
+    "cost": {
+      "input": 2,
+      "output": 10,
+      "cacheRead": 0.2
+    }
+  },
+  "kimi-k3.1-pro-fast": {
+    "id": "kimi-k3.1-pro-fast",
+    "name": "Kimi K3.1 Pro Fast",
+    "transport": "openai-chat",
+    "contextWindow": 1048576,
+    "maxTokens": 1048576,
+    "input": [
+      "text",
+      "image"
+    ],
+    "reasoning": [
+      "low",
+      "high",
+      "max"
+    ],
+    "free": false,
+    "cost": {
+      "input": 4,
+      "output": 20,
+      "cacheRead": 0.4
     }
   },
   "longcat-2.0": {
@@ -386,6 +627,52 @@ export const GENERATED_MODELS: Record<string, OpenCodeModelMeta> = {
       "input": 0.3,
       "output": 1.2,
       "cacheRead": 0.006
+    }
+  },
+  "longcat-2.5": {
+    "id": "longcat-2.5",
+    "name": "LongCat-2.5",
+    "transport": "openai-chat",
+    "contextWindow": 1000000,
+    "maxTokens": 262144,
+    "input": [
+      "text",
+      "image"
+    ],
+    "reasoning": [
+      "off",
+      "low",
+      "medium",
+      "high"
+    ],
+    "free": false,
+    "cost": {
+      "input": 0.3,
+      "output": 1.2,
+      "cacheRead": 0.006
+    }
+  },
+  "longcat-2.5-free": {
+    "id": "longcat-2.5-free",
+    "name": "LongCat 2.5 Free",
+    "transport": "openai-chat",
+    "contextWindow": 1000000,
+    "maxTokens": 262144,
+    "input": [
+      "text",
+      "image"
+    ],
+    "reasoning": [
+      "off",
+      "low",
+      "medium",
+      "high"
+    ],
+    "free": true,
+    "cost": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0
     }
   },
   "longcat-2.5-preview-free": {
@@ -547,17 +834,115 @@ export const GENERATED_MODELS: Record<string, OpenCodeModelMeta> = {
       "cacheRead": 0.06
     }
   },
-  "minimax-m3.1-flash-free": {
-    "id": "minimax-m3.1-flash-free",
-    "name": "MiniMax M3.1 Flash Free",
+  "minimax-m3.1-flash": {
+    "id": "minimax-m3.1-flash",
+    "name": "MiniMax M3.1 Flash",
     "transport": "openai-chat",
     "contextWindow": 1000000,
-    "maxTokens": 512000,
+    "maxTokens": 524288,
     "input": [
       "text",
       "image"
     ],
     "reasoning": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "free": false,
+    "cost": {
+      "input": 0.15,
+      "output": 0.6,
+      "cacheRead": 0.015
+    }
+  },
+  "minimax-m3.1-flash-free": {
+    "id": "minimax-m3.1-flash-free",
+    "name": "MiniMax M3.1 Flash Free",
+    "transport": "openai-chat",
+    "contextWindow": 1000000,
+    "maxTokens": 524288,
+    "input": [
+      "text",
+      "image"
+    ],
+    "reasoning": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "free": true,
+    "cost": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0
+    }
+  },
+  "minimax-m4": {
+    "id": "minimax-m4",
+    "name": "MiniMax M4",
+    "transport": "openai-chat",
+    "contextWindow": 1000000,
+    "maxTokens": 262144,
+    "input": [
+      "text",
+      "image"
+    ],
+    "reasoning": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "free": false,
+    "cost": {
+      "input": 0.8,
+      "output": 3.1,
+      "cacheRead": 0.05
+    }
+  },
+  "muse-ember-1.1": {
+    "id": "muse-ember-1.1",
+    "name": "Muse Ember 1.1",
+    "transport": "openai-responses",
+    "contextWindow": 1048576,
+    "maxTokens": 270000,
+    "input": [
+      "text",
+      "image"
+    ],
+    "reasoning": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "free": false,
+    "cost": {
+      "input": 0.07,
+      "output": 0.35,
+      "cacheRead": 0.002
+    }
+  },
+  "muse-ember-1.1-free": {
+    "id": "muse-ember-1.1-free",
+    "name": "Muse Ember 1.1 Free",
+    "transport": "openai-responses",
+    "contextWindow": 1048576,
+    "maxTokens": 270000,
+    "input": [
+      "text",
+      "image"
+    ],
+    "reasoning": [
+      "minimal",
       "low",
       "medium",
       "high",
@@ -686,6 +1071,28 @@ export const GENERATED_MODELS: Record<string, OpenCodeModelMeta> = {
       "cacheRead": 0.25
     }
   },
+  "qwen4-max": {
+    "id": "qwen4-max",
+    "name": "Qwen4 Max",
+    "transport": "anthropic",
+    "contextWindow": 1000000,
+    "maxTokens": 262144,
+    "input": [
+      "text",
+      "image"
+    ],
+    "reasoning": [
+      "low",
+      "high",
+      "xhigh"
+    ],
+    "free": false,
+    "cost": {
+      "input": 1.5,
+      "output": 4.5,
+      "cacheRead": 0.075
+    }
+  },
   "space-bunny": {
     "id": "space-bunny",
     "name": "Space Bunny",
@@ -708,6 +1115,30 @@ export const GENERATED_MODELS: Record<string, OpenCodeModelMeta> = {
       "input": 0.15,
       "output": 0.6,
       "cacheRead": 0.03
+    }
+  },
+  "step-5": {
+    "id": "step-5",
+    "name": "Step 5",
+    "transport": "openai-chat",
+    "contextWindow": 1000000,
+    "maxTokens": 65536,
+    "input": [
+      "text",
+      "image"
+    ],
+    "reasoning": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "free": false,
+    "cost": {
+      "input": 1,
+      "output": 2.7,
+      "cacheRead": 0.1
     }
   },
   "step-5-preview": {
@@ -746,6 +1177,28 @@ export const GENERATED_MODELS: Record<string, OpenCodeModelMeta> = {
       "low",
       "medium",
       "high"
+    ],
+    "free": true,
+    "cost": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0
+    }
+  },
+  "subq-savant-1.4-free": {
+    "id": "subq-savant-1.4-free",
+    "name": "SubQ Savant 1.4 Free",
+    "transport": "openai-responses",
+    "contextWindow": 4194304,
+    "maxTokens": 4194304,
+    "input": [
+      "text",
+      "image"
+    ],
+    "reasoning": [
+      "low",
+      "high",
+      "max"
     ],
     "free": true,
     "cost": {

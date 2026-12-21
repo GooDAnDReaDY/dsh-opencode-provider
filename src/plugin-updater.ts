@@ -64,6 +64,8 @@ export type PluginUpdaterOptions = {
 export type UpdaterRuntime = {
   readonly profileName: string
   readonly profileDir: string
+  readonly dshHome?: string
+  readonly profileConflict?: boolean
   readonly cliEntry?: string
 }
 
@@ -126,8 +128,25 @@ export function isTrustedReadRequest(request: Request): boolean {
 }
 
 function validProfileName(value: unknown): value is string {
-  return typeof value === 'string' && value !== '' && value !== '.' && value !== '..'
+  return typeof value === 'string' && value !== '' && value !== '.' && value !== '..' && value !== 'node_modules'
     && !value.includes('/') && !value.includes('\\') && !/[\0-\x1f\x7f]/.test(value)
+}
+
+function nonEmptyEnv(name: string): string | undefined {
+  const value = process.env[name]
+  return typeof value === 'string' && value.trim().length > 0 ? value : undefined
+}
+
+function expandHomePath(value: string): string {
+  if (value === '~') return homedir()
+  if (value.startsWith('~/') || value.startsWith('~\\')) return resolve(homedir(), value.slice(2))
+  return value
+}
+
+/** Resolve the DSH home with the host CLI's precedence: DSH_HOME, then ~/.dsh. */
+export function resolveDshHome(): string {
+  const configured = nonEmptyEnv('DSH_HOME')
+  return configured !== undefined ? resolve(expandHomePath(configured)) : resolve(homedir(), '.dsh')
 }
 
 function profileNameFromArgv(argv: readonly string[]): string | undefined {
@@ -189,25 +208,58 @@ function findDshCliEntry(): string | undefined {
 
 function profileFromArgv(argv: readonly string[]): { dir: string; name: string } | undefined {
   for (const value of argv) {
-    const match = /[\\/]\.dsh[\\/]profiles[\\/]([^\\/]+)[\\/]?$/i.exec(value)
-    if (match !== null && validProfileName(match[1])) {
-      return { dir: resolve(value), name: match[1]! }
-    }
+    if (!value.includes('/') && !value.includes('\\')) continue
+    const expanded = expandHomePath(value)
+    if (!isAbsolute(expanded)) continue
+    const resolved = resolve(expanded)
+    const name = basename(resolved)
+    if (basename(dirname(resolved)) !== 'profiles' || !validProfileName(name)) continue
+    return { dir: resolved, name }
   }
   return undefined
 }
 
-function runtime(): UpdaterRuntime {
+export function runtime(): UpdaterRuntime {
+  const home = resolveDshHome()
   const fromArgv = profileFromArgv(process.argv)
-  const profileDir = resolve(process.env.DSH_PROFILE_DIR
-    ?? fromArgv?.dir
-    ?? resolve(homedir(), '.dsh', 'profiles', 'web'))
-  const selected = process.env.DSH_PROFILE_NAME ?? profileNameFromArgv(process.argv) ?? fromArgv?.name
-  const profileName = validProfileName(selected)
-    ? selected
-    : validProfileName(basename(profileDir)) ? basename(profileDir) : 'web'
-  const cliEntry = findDshCliEntry()
-  return cliEntry === undefined ? { profileName, profileDir } : { profileName, profileDir, cliEntry }
+  const explicitDirRaw = nonEmptyEnv('DSH_PROFILE_DIR')
+  const selectedRaw = nonEmptyEnv('DSH_PROFILE_NAME') ?? profileNameFromArgv(process.argv) ?? fromArgv?.name
+  const invalidSelected = selectedRaw !== undefined && !validProfileName(selectedRaw)
+  let conflict = invalidSelected
+  let profileName: string
+  let profileDir: string
+  let dshHome = home
+
+  const explicitDir = explicitDirRaw !== undefined ? resolve(expandHomePath(explicitDirRaw)) : fromArgv?.dir
+  if (explicitDir !== undefined) {
+    profileDir = explicitDir
+    const dirName = basename(profileDir)
+    if (validProfileName(selectedRaw)) {
+      profileName = selectedRaw
+      if (dirName !== selectedRaw) conflict = true
+    } else {
+      profileName = validProfileName(dirName) ? dirName : 'web'
+      if (dirName !== profileName) conflict = true
+    }
+    const profilesDir = dirname(profileDir)
+    if (basename(profilesDir) !== 'profiles') {
+      conflict = true
+    } else {
+      dshHome = dirname(profilesDir)
+    }
+  } else {
+    profileName = validProfileName(selectedRaw) ? selectedRaw : 'web'
+    profileDir = resolve(home, 'profiles', profileName)
+  }
+
+  const cliEntry = conflict ? undefined : findDshCliEntry()
+  const target: UpdaterRuntime = {
+    profileName,
+    profileDir,
+    dshHome,
+    ...(conflict ? { profileConflict: true } : {}),
+  }
+  return cliEntry === undefined ? target : { ...target, cliEntry }
 }
 
 type Semver = { core: readonly [number, number, number]; prerelease: readonly string[] }
@@ -305,6 +357,9 @@ export async function installExact(
   if (target.cliEntry === undefined) throw new Error('Automatic update is unavailable in this runtime.')
   const spawnImpl = options.spawnImpl ?? spawn
   await new Promise<void>((resolvePromise, reject) => {
+    const childEnv: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: '1', ELECTRON_RUN_AS_NODE: '1' }
+    if (target.dshHome !== undefined && target.dshHome !== '') childEnv.DSH_HOME = target.dshHome
+    if (target.profileDir !== '') childEnv.DSH_PROFILE_DIR = target.profileDir
     const child = spawnImpl(process.execPath, [
       target.cliEntry!, 'plugin', '--profile', target.profileName, 'add',
       packageSpec,
@@ -313,7 +368,7 @@ export async function installExact(
       cwd: target.profileDir,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, NO_COLOR: '1', ELECTRON_RUN_AS_NODE: '1' },
+      env: childEnv,
     })
     let detail = ''
     child.stdout?.on('data', chunk => { detail = (detail + String(chunk)).slice(-4_000) })

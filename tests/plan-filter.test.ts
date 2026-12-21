@@ -13,6 +13,7 @@ test('defaults to hiding models outside the Go allowance', () => {
 
 test('Go and free models stay visible; a known Console model does not', () => {
   assert.equal(modelInGoPlan('deepseek-v4.1-flash', on), true)
+  assert.equal(modelInGoPlan('deepseek-v4.1-flash-fast', on), true)
   assert.equal(modelInGoPlan('beam-free', on), true)
   assert.equal(modelInGoPlan('minimax-m2.7', on), false)
   assert.equal(modelInGoPlan('minimax-m2.7', off), true)
