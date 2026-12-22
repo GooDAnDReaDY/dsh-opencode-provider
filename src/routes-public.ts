@@ -1,4 +1,4 @@
-import type { CommandLocale, ResolvedConfig, TransportId, UsageDisplay } from './config.ts'
+import type { CommandLocale, ProxyMode, ResolvedConfig, TransportId, UsageDisplay } from './config.ts'
 
 export interface PublicConfig {
   apiKeyEnv: string
@@ -16,6 +16,7 @@ export interface PublicConfig {
   maxRequestImageBytes: number
   requestImagePixelBudget: number
   requestImageMaxBytes: number
+  proxyMode: ProxyMode
   proxyUrl: string
   proxyUsername: string
   proxyPasswordRef: string
@@ -60,6 +61,7 @@ export function publicConfig(config: ResolvedConfig): PublicConfig {
     maxRequestImageBytes: config.maxRequestImageBytes,
     requestImagePixelBudget: config.requestImagePixelBudget,
     requestImageMaxBytes: config.requestImageMaxBytes,
+    proxyMode: config.proxyMode,
     proxyUrl: config.proxyUrl,
     proxyUsername: config.proxyUsername,
     proxyPasswordRef: config.proxyPasswordRef,

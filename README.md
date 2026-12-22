@@ -87,7 +87,7 @@ graph LR
   - Google Generative AI (Gemini).
 - **Text, reasoning, streamed tool calls, usage, finish reasons.**
 - **Images** through the durable attachment service, rendered natively per transport; **file attachments** are projected to DSH's deterministic handle text (the harness supplies the read-only execution path), never inline bytes.
-- **Tool-result images** are inlined by Anthropic, OpenAI Responses and Google; OpenAI Chat keeps the text placeholder because its tool message has no image part.
+- **Tool-result images** are inlined by Anthropic, OpenAI Responses, Google and OpenAI Chat; offloaded or unresolved images keep the text placeholder.
 - **Replay of provider metadata** where the endpoint requires it:
   - Anthropic thinking signatures.
   - Gemini `thoughtSignature` on historical function calls.
@@ -99,7 +99,7 @@ graph LR
 - **Request heatmap** in the quota panel: a Monday-first weekday × hour grid in local time, plus a 24-hour aggregate strip underneath. Selectors switch between all requests, any single model, and any single account. A per-account table shows requests, errors and average latency/TTFT. The adapter appends `{at, provider, model, purpose?, account, reason, ok, latencyMs, ttftMs?, error?}` to `~/.dsh/storages/dsh-opencode/requests.jsonl`; no prompt, response or key is stored. Auxiliary `session-title`/`compaction` calls are excluded from the heatmap and exact duplicate records collapse. The log compacts at 2 MB to the newest 5000 lines. Collection starts with this build — the projection cache only has `lastPromptAt`, not per-request timestamps.
 - **Stable `x-opencode-session`** derived from the durable session id, so retries and every turn of a conversation reuse the same routing key.
 - **Live catalog** from `/v1/models` with a generated `models.dev` fallback.
-- **Proxy support**: one live `proxyUrl` setting routes inference, model discovery and usage checks through HTTP, HTTPS or SOCKS5; the dispatcher is reused until the address changes. `proxyUsername` and a password stored in the credential service add Basic auth for both HTTP and SOCKS5. Passwords are never returned to the browser.
+- **Proxy modes**: live `proxyMode` (`system`, `direct` or `custom`) controls inference, model discovery and usage checks. `system` follows the host `HTTP_PROXY`/`HTTPS_PROXY` environment; `direct` forces direct connections regardless of proxy environment; `custom` uses `proxyUrl` (HTTP, HTTPS or SOCKS5) with a reusable dispatcher. Default behavior is unchanged: empty `proxyUrl` inherits the host/system proxy and `proxyUrl: ""` does not mean direct; older configs with a non-empty `proxyUrl` remain custom. `proxyUsername` and a password in the credential service add Basic auth for HTTP and SOCKS5; passwords are never returned to the browser. With `system`, `opencode.ai` can also be added to `NO_PROXY` to bypass the host proxy.
 - **Route switches**: enable or disable the Console/Zen and Go/Go Plus routes independently; a disabled route is removed from the picker and refuses requests. At least one route stays enabled.
 - **Per-model subscription limits** from the OpenCode Go pricing table: monthly dollar allowance plus estimated requests for the 5-hour, weekly and monthly windows, for both Go and Go Plus. Shown in the model picker and the settings page; estimates only — the gateway remains the authority.
 - **`/opencode` command** for status, usage, accounts, models, rules, and `test [model]`.
@@ -109,7 +109,7 @@ graph LR
 - **Routing trace** in the quota panel and per-account heatmap filter.
 - **One-click plugin update** in Settings → OpenCode: current/latest version, an update badge, and an **Update now** button that installs the exact npm version through the DSH CLI and asks for a restart. The host endpoint is `GET/POST /dsh-opencode/update`; the POST is loopback-only (a LAN Web profile shows the local-only hint).
 - **Plan-aware Go picker**: hides models outside the Go table unless turned off; descriptions carry `Go`, `Console` or `FREE`.
-- **Request-wide image budget** (newest images win, oldest become an omitted placeholder) and **object-root tool-schema normalization** for MCP/third-party tools.
+- **Request-wide image budget** (newest images win, oldest become an omitted placeholder), inline images in tool results on all transports including OpenAI Chat, and **object-root tool-schema normalization** for MCP/third-party tools.
 - **Usage analytics dashboard** in the quota panel: KPI cards (requests, tokens, success, input/output, reasoning, cache, TTFT, latency, errors), a 7/30/90 selector, and Models / Days / Sessions tables. Success and error cards show `—`: the local projection does not expose failed attempts or reasoning tokens.
 - **Usage by model** from the local session projection cache: sessions and tokens per OpenCode model. Only numeric metadata is read; titles and message content stay local.
 - **On-screen indicators off by default**: All UI badges, buttons and ambient alerts (`usageDisplay` in sidebar footer, `showSwitchNotice` under composer) are initially disabled. Enable them in Settings → OpenCode.
@@ -311,7 +311,7 @@ GitHub Actions runs `npm run check` and `npm pack` on push/PR (`.github/workflow
 
 ## Limitations
 
-- File attachments are forwarded as DSH handle text, not inline bytes; the harness normally supplies the read-only execution path. Tool-result images are inline on Anthropic, OpenAI Responses and Google; OpenAI Chat uses a placeholder.
+- File attachments are forwarded as DSH handle text, not inline bytes; the harness normally supplies the read-only execution path. Tool-result images are inline on Anthropic, OpenAI Responses, Google and OpenAI Chat; offloaded or unresolved images use a placeholder.
 - The usage endpoint is unofficial and may change; chat never depends on it.
 - Cost is displayed only by DSH's native cost display; this plugin has no second composer cost pill.
 - Automatic update requires the DSH CLI entry in the runtime. When it is not exposed, the update card shows the current/latest status and directs the user to the DSH plugin manager.

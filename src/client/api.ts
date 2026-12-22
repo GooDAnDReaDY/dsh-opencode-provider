@@ -1,9 +1,10 @@
-import type { UsageDisplay } from '../config.ts'
+import type { ProxyMode, UsageDisplay } from '../config.ts'
 import { CONSOLE_PROVIDER, GO_PROVIDER } from '../provider-ids.ts'
 import type { SubscriptionLimits } from '../subscription-limits.ts'
 import { getAdminToken } from './admin-token.ts'
 
 export type TransportId = 'openai-chat' | 'openai-responses' | 'anthropic' | 'google'
+export type { ProxyMode } from '../config.ts'
 
 export interface PublicConfig {
   apiKeyEnv: string
@@ -21,6 +22,7 @@ export interface PublicConfig {
   maxRequestImageBytes: number
   requestImagePixelBudget: number
   requestImageMaxBytes: number
+  proxyMode: ProxyMode
   proxyUrl: string
   proxyUsername: string
   proxyPasswordRef: string

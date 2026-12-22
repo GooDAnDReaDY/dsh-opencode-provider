@@ -328,6 +328,51 @@ test('config route accepts route switches and a proxy username', async () => {
   assert.equal(routeSyncs.count, 1)
 })
 
+test('config route accepts explicit proxy modes and requires a custom proxy URL', async () => {
+  const { routes, mutations } = harness()
+  const post = (body: unknown) => call(routes.get('/dsh-opencode/config')!, {
+    method: 'POST',
+    path: '/dsh-opencode/config',
+    headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1:3080' },
+    body,
+  })
+
+  const direct = await post({ patch: { proxyMode: 'direct' } })
+  assert.equal(direct.status, 200)
+  const directOps = mutations[0]?.ops as Array<{ op: string; path: string[]; value: unknown }>
+  assert.deepEqual(Object.fromEntries(directOps.map((op) => [op.path[0], op.value])), { proxyMode: 'direct' })
+
+  const missingUrl = await post({ patch: { proxyMode: 'custom' } })
+  assert.equal(missingUrl.status, 400)
+  assert.match(String((missingUrl.body as { error?: string }).error), /requires a proxy URL/)
+
+  const custom = await post({ patch: { proxyMode: 'custom', proxyUrl: 'http://proxy.local:8080' } })
+  assert.equal(custom.status, 200)
+  const customOps = mutations[1]?.ops as Array<{ op: string; path: string[]; value: unknown }>
+  assert.deepEqual(Object.fromEntries(customOps.map((op) => [op.path[0], op.value])), {
+    proxyMode: 'custom',
+    proxyUrl: 'http://proxy.local:8080/',
+  })
+
+  const invalid = await post({ patch: { proxyMode: 'auto' } })
+  assert.equal(invalid.status, 400)
+  assert.match(String((invalid.body as { error?: string }).error), /system, direct or custom/)
+
+  const clearing = harness({ config: { proxyUrl: 'http://proxy.local:8080' } })
+  const cleared = await call(clearing.routes.get('/dsh-opencode/config')!, {
+    method: 'POST',
+    path: '/dsh-opencode/config',
+    headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1:3080' },
+    body: { patch: { proxyUrl: '' } },
+  })
+  assert.equal(cleared.status, 200)
+  const clearOps = clearing.mutations[0]?.ops as Array<{ path: string[]; value: unknown }>
+  assert.deepEqual(Object.fromEntries(clearOps.map((op) => [op.path[0], op.value])), {
+    proxyMode: 'system',
+    proxyUrl: '',
+  })
+})
+
 test('admin token gates reads and writes even with forged same-origin headers', async () => {
   const { routes, mutations } = harness({ config: { adminToken: 'owner-secret' } })
   const forged = { host: '127.0.0.1:3080', origin: 'http://127.0.0.1:3080' }

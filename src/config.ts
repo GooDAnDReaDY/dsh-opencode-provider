@@ -1,6 +1,8 @@
 import z from '@deepseek-ai/schemastery'
 import { sanitizeEndpoint } from './endpoint-policy.ts'
-import { normalizeProxyUrl, normalizeProxyUsername } from './proxy.ts'
+import { normalizeProxyUrl, normalizeProxyUsername, resolveProxyMode, type ProxyMode } from './proxy.ts'
+
+export type { ProxyMode } from './proxy.ts'
 
 export const NS = 'llm-opencode'
 export const DEFAULT_API_KEY_ENV = 'OPENCODE_API_KEY'
@@ -9,7 +11,7 @@ export const DEFAULT_GO_API_BASE = 'https://opencode.ai/inference/go'
 export const DEFAULT_GO_ZEN_BASE = 'https://opencode.ai/zen/go/v1'
 export const DEFAULT_USAGE_URL = 'https://opencode.ai/zen/go/v1/usage'
 export const DEFAULT_AUTH_ENTRY = 'opencode-go'
-export const DEFAULT_USER_AGENT = 'dsh-opencode-provider/0.5.54'
+export const DEFAULT_USER_AGENT = 'dsh-opencode-provider/0.5.55'
 export const DEFAULT_MAX_TOOLS = 128
 export const DEFAULT_CONTEXT_WINDOW = 262_144
 export const DEFAULT_MAX_TOKENS = 32_768
@@ -75,7 +77,9 @@ export interface Config {
   requestImagePixelBudget?: number
   /** Raw encoded-byte target for one image before base64 expansion. */
   requestImageMaxBytes?: number
-  /** HTTP/HTTPS/SOCKS5 proxy for inference, catalog and usage requests. */
+  /** Proxy routing: system environment, direct, or the configured proxy URL. */
+  proxyMode?: ProxyMode
+  /** HTTP/HTTPS/SOCKS5 proxy for inference, catalog and usage requests in custom mode. */
   proxyUrl?: string
   /** Proxy username; the password is resolved from `proxyPasswordRef`. */
   proxyUsername?: string
@@ -151,6 +155,7 @@ export const Config: z<Config> = z.object({
   maxRequestImageBytes: markVolatile(z.number().min(1).max(1_000_000_000).step(1).default(DEFAULT_MAX_REQUEST_IMAGE_BYTES)),
   requestImagePixelBudget: markVolatile(z.number().min(1).max(100_000_000).step(1).default(DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET)),
   requestImageMaxBytes: markVolatile(z.number().min(1).max(100_000_000).step(1).default(DEFAULT_REQUEST_IMAGE_MAX_BYTES)),
+  proxyMode: markVolatile(z.union(['system', 'direct', 'custom'])),
   proxyUrl: markVolatile(z.string().default('')),
   proxyUsername: markVolatile(z.string().default('')),
   proxyPasswordRef: markVolatile(z.string().role('credential-ref').default(DEFAULT_PROXY_PASSWORD_REF)),
@@ -205,6 +210,7 @@ export interface ResolvedConfig {
   maxRequestImageBytes: number
   requestImagePixelBudget: number
   requestImageMaxBytes: number
+  proxyMode: ProxyMode
   proxyUrl: string
   proxyUsername: string
   proxyPasswordRef: string
@@ -317,6 +323,8 @@ function modelAccountRuleList(value: unknown): ModelAccountRule[] {
 export function resolveConfig(config: Config): ResolvedConfig {
   const apiKey = typeof config.apiKey === 'string' && config.apiKey.trim() !== '' ? config.apiKey.trim() : undefined
   const allowCustomEndpoints = config.allowCustomEndpoints === true
+  const proxyUrl = normalizeProxyUrl(config.proxyUrl)
+  const proxyMode = resolveProxyMode(config.proxyMode, proxyUrl)
   return {
     apiKeyEnv: typeof config.apiKeyEnv === 'string' && config.apiKeyEnv.trim() !== ''
       ? config.apiKeyEnv.trim()
@@ -338,7 +346,8 @@ export function resolveConfig(config: Config): ResolvedConfig {
     maxRequestImageBytes: positiveInt(config.maxRequestImageBytes, DEFAULT_MAX_REQUEST_IMAGE_BYTES),
     requestImagePixelBudget: positiveInt(config.requestImagePixelBudget, DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET),
     requestImageMaxBytes: positiveInt(config.requestImageMaxBytes, DEFAULT_REQUEST_IMAGE_MAX_BYTES),
-    proxyUrl: normalizeProxyUrl(config.proxyUrl),
+    proxyMode,
+    proxyUrl,
     proxyUsername: normalizeProxyUsername(config.proxyUsername),
     proxyPasswordRef: typeof config.proxyPasswordRef === 'string' && config.proxyPasswordRef.trim() !== ''
       ? config.proxyPasswordRef.trim()

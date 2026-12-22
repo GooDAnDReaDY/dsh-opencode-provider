@@ -270,6 +270,19 @@ export function AdvancedCard({ t, draft, update, state, proxyPassword, setProxyP
             </select>
             <span className="oc-hint">{t('commandLocaleHint')}</span>
           </label>
+          <label className="oc-field">
+            <span className="oc-label">{t('proxyMode')}</span>
+            <select
+              className="oc-select"
+              value={draft.proxyMode}
+              onChange={(event) => update({ proxyMode: event.target.value as Draft['proxyMode'] })}
+            >
+              <option value="system">{t('proxyModeSystem')}</option>
+              <option value="direct">{t('proxyModeDirect')}</option>
+              <option value="custom">{t('proxyModeCustom')}</option>
+            </select>
+            <span className="oc-hint">{t('proxyModeHint')}</span>
+          </label>
           <Field label={t('proxyUrl')} hint={t('proxyUrlHint')} value={draft.proxyUrl} onChange={(value) => update({ proxyUrl: value })} />
           <Field label={t('proxyUsername')} value={draft.proxyUsername} onChange={(value) => update({ proxyUsername: value })} />
           <label className="oc-field">

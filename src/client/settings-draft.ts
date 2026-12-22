@@ -1,4 +1,4 @@
-import type { HostState, TransportId } from './api.ts'
+import type { HostState, ProxyMode, TransportId } from './api.ts'
 
 export interface Draft {
   revision: number
@@ -17,6 +17,7 @@ export interface Draft {
   maxRequestImageBytes: string
   requestImagePixelBudget: string
   requestImageMaxBytes: string
+  proxyMode: ProxyMode
   proxyUrl: string
   proxyUsername: string
   goEnabled: boolean
@@ -61,6 +62,7 @@ export function draftOf(state: HostState): Draft {
     maxRequestImageBytes: String(state.config.maxRequestImageBytes),
     requestImagePixelBudget: String(state.config.requestImagePixelBudget),
     requestImageMaxBytes: String(state.config.requestImageMaxBytes),
+    proxyMode: state.config.proxyMode ?? (state.config.proxyUrl === '' ? 'system' : 'custom'),
     proxyUrl: state.config.proxyUrl,
     proxyUsername: state.config.proxyUsername,
     goEnabled: state.config.goEnabled,
@@ -128,6 +130,7 @@ export function patchOf(draft: Draft): Record<string, unknown> {
     maxRequestImageBytes: numberOrNull(draft.maxRequestImageBytes),
     requestImagePixelBudget: numberOrNull(draft.requestImagePixelBudget),
     requestImageMaxBytes: numberOrNull(draft.requestImageMaxBytes),
+    proxyMode: draft.proxyMode,
     proxyUrl: draft.proxyUrl.trim(),
     proxyUsername: draft.proxyUsername.trim(),
     goEnabled: draft.goEnabled,

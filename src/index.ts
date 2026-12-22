@@ -72,6 +72,8 @@ export function apply(ctx: Context, config: Config): void {
       }
       return { username: config.proxyUsername, password }
     },
+    undefined,
+    () => current().proxyMode,
   )
   const usage = createUsageReader(current, (provider) => keys.resolve(provider), proxy.fetch)
   const adapter = new OpenCodeAdapter({
@@ -144,6 +146,7 @@ export function apply(ctx: Context, config: Config): void {
         })),
       ],
       visibleModels: () => current().visibleModels,
+      proxyMode: () => current().proxyMode,
       proxyUrl: () => current().proxyUrl,
       allowCustomEndpoints: () => current().allowCustomEndpoints,
       activeAccount: () => current().activeAccount,

@@ -25,7 +25,7 @@ import {
 } from './config.ts'
 import { addManagedCredentialRef, readManagedCredentialRefs, removeManagedCredentialRef } from './managed-credentials.ts'
 import { CONSOLE_PROVIDER, GO_PROVIDER } from './provider-ids.ts'
-import { normalizeProxyUrl, normalizeProxyUsername } from './proxy.ts'
+import { normalizeProxyUrl, normalizeProxyUsername, parseProxyMode } from './proxy.ts'
 import { publicConfig } from './routes-public.ts'
 import { cleanAccounts, cleanBooleanRecord, cleanModelAccountRules, cleanNonNegativeNumberRecord, cleanNumberRecord, cleanStringArray, cleanTransports } from './routes-values.ts'
 import { readOpenCodeAuthKey, listOpenCodeAuthEntries, type KeyPool } from './credentials.ts'
@@ -76,6 +76,9 @@ function configOps(
       throw new HttpError(400, error instanceof Error ? error.message : 'invalid proxy settings', 'BAD_REQUEST')
     }
   }
+  const normalizedProxyMode = (value: unknown): 'system' | 'direct' | 'custom' => {
+    try { return parseProxyMode(value) } catch (error) { throw new HttpError(400, error instanceof Error ? error.message : 'invalid proxy settings', 'BAD_REQUEST') }
+  }
   if ('apiKeyEnv' in patch) {
     const value = patch.apiKeyEnv
     if (value !== null && value !== undefined && !refAllowed(value, allowedRefs)) {
@@ -97,7 +100,12 @@ function configOps(
   if ('maxRequestImageBytes' in patch) set('maxRequestImageBytes', patch.maxRequestImageBytes)
   if ('requestImagePixelBudget' in patch) set('requestImagePixelBudget', patch.requestImagePixelBudget)
   if ('requestImageMaxBytes' in patch) set('requestImageMaxBytes', patch.requestImageMaxBytes)
-  if ('proxyUrl' in patch) set('proxyUrl', normalizedProxy('proxyUrl', patch.proxyUrl))
+  const nextProxyUrl = 'proxyUrl' in patch ? normalizedProxy('proxyUrl', patch.proxyUrl) : current.proxyUrl
+  const modeClearedWithUrl = !('proxyMode' in patch) && nextProxyUrl === '' && current.proxyMode === 'custom'
+  const nextProxyMode = 'proxyMode' in patch ? normalizedProxyMode(patch.proxyMode) : (modeClearedWithUrl ? 'system' : current.proxyMode)
+  if (nextProxyMode === 'custom' && nextProxyUrl === '') throw new HttpError(400, 'custom proxy mode requires a proxy URL', 'BAD_REQUEST')
+  if ('proxyMode' in patch || modeClearedWithUrl) set('proxyMode', nextProxyMode)
+  if ('proxyUrl' in patch) set('proxyUrl', nextProxyUrl)
   if ('proxyUsername' in patch) set('proxyUsername', normalizedProxy('proxyUsername', patch.proxyUsername))
   if ('proxyPasswordRef' in patch) {
     const value = patch.proxyPasswordRef

@@ -72,6 +72,32 @@ function userContent(content: readonly ContentBlock[], images: ImageMap | undefi
   return parts
 }
 
+function toolContent(content: readonly ContentBlock[], images: ImageMap | undefined): string | OpenAIContentPart[] {
+  const parts: OpenAIContentPart[] = []
+  let hasImage = false
+  for (const block of content) {
+    if (block.type === 'text') {
+      parts.push({ type: 'text', text: block.text })
+    } else if (block.type === 'image') {
+      if (block.offloaded === true) {
+        parts.push({ type: 'text', text: offloadPlaceholder(block.attachment) })
+        continue
+      }
+      const image = images?.get(block.attachment.attachmentId)
+      if (image === undefined) {
+        parts.push({ type: 'text', text: offloadPlaceholder(block.attachment) })
+        continue
+      }
+      hasImage = true
+      parts.push({ type: 'image_url', image_url: { url: image.dataUrl } })
+    } else if (block.type === 'file') {
+      parts.push({ type: 'text', text: filePlaceholder(block.attachment) })
+    }
+  }
+  if (!hasImage) return parts.map((part) => part.type === 'text' ? part.text : '').join('')
+  return parts
+}
+
 function reasoningOf(content: readonly ContentBlock[]): string {
   return content
     .filter((block): block is Extract<ContentBlock, { type: 'reasoning' }> => block.type === 'reasoning')
@@ -137,7 +163,7 @@ export function buildMessages(options: GenerateOptions, images?: ImageMap): Open
       case 'tool': {
         messages.push({
           role: 'tool',
-          content: textOnly(message.content),
+          content: toolContent(message.content, images),
           tool_call_id: message.toolCallId,
         })
         break

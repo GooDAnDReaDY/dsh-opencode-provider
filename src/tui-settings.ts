@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 
+import type { ProxyMode } from './config.ts'
 import { parseEndpoint } from './endpoint-policy.ts'
 
 /**
@@ -52,6 +53,7 @@ export interface OpenCodeTuiSettingsDeps {
   readonly apiKeyRef: () => string
   readonly accountSlots: () => readonly { id: string; label: string }[]
   readonly visibleModels: () => readonly string[]
+  readonly proxyMode: () => ProxyMode
   readonly proxyUrl: () => string
   readonly allowCustomEndpoints: () => boolean
   readonly activeAccount: () => string
@@ -152,11 +154,27 @@ export function buildOpenCodeTuiSection(deps: OpenCodeTuiSettingsDeps): TuiSetti
         parse: (text) => parseEndpoint(text, deps.allowCustomEndpoints()),
       },
       {
+        path: ['proxyMode'],
+        group: 'connection',
+        kind: 'select',
+        label: 'Proxy mode',
+        hint: 'System follows host HTTP(S)_PROXY; Direct bypasses proxies; Custom uses Proxy URL.',
+        options: [
+          { value: 'system', label: 'System' },
+          { value: 'direct', label: 'Direct' },
+          { value: 'custom', label: 'Custom' },
+        ],
+        format: (value) => typeof value === 'string' ? value : deps.proxyMode(),
+        parse: (text) => text === 'system' || text === 'direct' || text === 'custom'
+          ? { kind: 'set', value: text }
+          : undefined,
+      },
+      {
         path: ['proxyUrl'],
         group: 'connection',
         kind: 'text',
         label: 'Proxy URL',
-        hint: 'HTTP, HTTPS or SOCKS5; empty disables it.',
+        hint: 'HTTP, HTTPS or SOCKS5 for Custom mode; empty inherits host proxy.',
         format: () => deps.proxyUrl(),
         parse: setOrClear,
       },

@@ -1,4 +1,9 @@
 # Changelog
+## 0.5.55 (2026-12-22)
+
+- fix(proxy): add explicit `proxyMode` (`system`/`direct`/`custom`) for inference, catalog and usage traffic. `system` keeps the host environment proxy behavior and remains the default when `proxyUrl` is empty; `direct` bypasses HTTP(S)_PROXY with a direct undici dispatcher; `custom` uses `proxyUrl` and rejects an empty URL. Legacy configs with a non-empty `proxyUrl` infer `custom`. Exposed in the config API, browser settings, TUI settings, locales and READMEs (GitHub #7, Gitea #233).
+- fix(messages): serialize images from OpenAI Chat `role: "tool"` results as `image_url` content parts instead of `[image omitted]`, preserving placeholders for offloaded, budget-dropped or unresolved images. Main agents and subagents receive `read_image` pixels again (GitHub #8, Gitea #234).
+
 ## 0.5.54 (2026-12-21)
 
 - fix(catalog): refresh the generated `models.dev` OpenCode snapshot (53 models) and the OpenCode Go limits table (current 32-model official page). `deepseek-v4.1-flash-fast` now resolves with 1,000,000 context, `low`/`high`/`max` reasoning efforts, text+image input modalities, and Go limits (GitHub #6, #231).

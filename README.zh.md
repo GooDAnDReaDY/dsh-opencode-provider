@@ -85,7 +85,7 @@ graph LR
   - Google Generative AI（Gemini）。
 - **完整数据类型流式支持**：文本、思考推理（reasoning）、流式工具调用（tool calls）、用量统计与 finish reasons。
 - **多模态图像传输**：通过持久化附件服务，按协议原生转换与传输；**文件**转为 DSH 确定性 handle 文本（由 harness 提供只读路径），不传 inline 字节。
-- **工具结果中的图像**在 Anthropic、OpenAI Responses 和 Google 中内联；OpenAI Chat 因消息格式限制保留文本占位符。
+- **工具结果中的图像**在 Anthropic、OpenAI Responses、Google 和 OpenAI Chat 中内联；offloaded 或无法解析的图像保留文本占位符。
 - **账户引导**：**Import all from auth.json** 将所有 OpenCode 密钥导入独立 credential ref 并添加账户；**Check all accounts** 刷新每个账户的配额与健康状态。
 - **协议特定元数据重放**：
   - Anthropic 思考签名（`thinking signatures`）。
@@ -106,7 +106,7 @@ graph LR
 - **本地时间请求热力图**：星期×小时交互式热力图，排除系统心跳与重复记录，可按模型或账户过滤，仅保存 `{at, provider, model, purpose, account, reason, ok, latencyMs, ttftMs, error}` 元数据，不保存任何提示词与回复。
 - **稳定的 `x-opencode-session` 标头**：根据 DSH 会话 ID 派生，确保重试与连续对话复用相同的网关路由键。
 - **实时模型目录**：自动从 `/v1/models` 同步，并以 `models.dev` 生成文件作为回退。
-- **代理**：一个实时 `proxyUrl` 设置即可让推理、模型目录和额度检查走 HTTP、HTTPS 或 SOCKS5；地址变化前复用 dispatcher。`proxyUsername` 与凭据服务中的密码可为 HTTP 和 SOCKS5 启用 Basic 认证，密码不会返回浏览器。
+- **代理模式**：实时 `proxyMode`（`system`、`direct` 或 `custom`）控制推理、模型目录和额度检查。`system` 跟随宿主 `HTTP_PROXY`/`HTTPS_PROXY` 环境；`direct` 忽略代理环境强制直连；`custom` 使用 `proxyUrl`（HTTP、HTTPS 或 SOCKS5）并复用 dispatcher。默认行为不变：空的 `proxyUrl` 继承宿主系统代理，`proxyUrl: ""` 并不等于直连；已有非空 `proxyUrl` 的旧配置仍按 `custom` 处理。`proxyUsername` 与凭据服务中的密码可为 HTTP 和 SOCKS5 启用 Basic 认证，密码不会返回浏览器。使用 `system` 时也可将 `opencode.ai` 加入 `NO_PROXY` 来绕过宿主代理。
 - **路由开关**：可独立启用或禁用 Console/Zen 与 Go/Go Plus 路由；禁用的路由会从选择器移除并拒绝请求，至少保留一个路由。
 - **Go 订阅额度估算**：每月美元额度以及 5 小时、每周和每月的估算请求次数。
 - **`/opencode` 斜杠指令**：快速查询状态、配额、账户、模型及执行联通性测试。
@@ -207,7 +207,7 @@ modelAccountRules:
 
 ## 限制
 
-- 文件附件以 DSH 的文本句柄转发，而不是内联字节。工具结果中的图片在 Anthropic、OpenAI Responses 与 Google 上内联；OpenAI Chat 使用文本占位符。
+- 文件附件以 DSH 的文本句柄转发，而不是内联字节。工具结果中的图片在 Anthropic、OpenAI Responses、Google 与 OpenAI Chat 上内联；offloaded 或无法解析的图片使用文本占位符。
 - 配额接口 (`/zen/go/v1/usage`) 是非官方接口，可能变更；聊天不依赖它。
 - 费用只由 DSH 原生指示器显示，插件不额外添加 composer 费用标签。
 - 自动更新（POST `/update`）仅在 loopback 浏览器或 DSH Desktop 中可用；LAN 配置下更新卡片会显示本地限制提示，即使配置了 admin token。此外还需要运行时暴露 DSH CLI 入口；没有入口时卡片只显示当前/最新版本并指向插件管理器。

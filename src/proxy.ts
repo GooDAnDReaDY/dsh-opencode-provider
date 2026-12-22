@@ -1,4 +1,34 @@
-import { ProxyAgent, Socks5ProxyAgent, type Dispatcher } from 'undici'
+import { Agent, ProxyAgent, Socks5ProxyAgent, type Dispatcher } from 'undici'
+
+export type ProxyMode = 'system' | 'direct' | 'custom'
+
+/** Normalize an explicit proxy mode; an absent value keeps legacy inference. */
+export function normalizeProxyMode(raw: unknown): ProxyMode | '' {
+  if (raw === undefined || raw === null) return ''
+  if (typeof raw !== 'string') throw new Error('proxy mode must be system, direct or custom')
+  const value = raw.trim()
+  if (value === '') return ''
+  if (value === 'system' || value === 'direct' || value === 'custom') return value
+  throw new Error('proxy mode must be system, direct or custom')
+}
+
+/** Parse a required explicit proxy mode for settings writes. */
+export function parseProxyMode(raw: unknown): ProxyMode {
+  const mode = normalizeProxyMode(raw)
+  if (mode === '') throw new Error('proxy mode must be system, direct or custom')
+  return mode
+}
+
+/**
+ * Older configs only had proxyUrl: a non-empty URL meant a custom proxy, while
+ * an empty URL followed the host environment. Preserve that when proxyMode is
+ * absent; explicit modes always win.
+ */
+export function resolveProxyMode(raw: unknown, proxyUrl: string): ProxyMode {
+  const mode = normalizeProxyMode(raw)
+  if (mode !== '') return mode
+  return proxyUrl === '' ? 'system' : 'custom'
+}
 
 /**
  * Proxy addresses stay credential-free: the settings API returns the configured
@@ -66,16 +96,26 @@ export function createProxyFetch(
   address: () => string | Promise<string>,
   auth?: () => ProxyAuth | Promise<ProxyAuth>,
   baseFetch?: typeof fetch,
+  mode?: () => ProxyMode | Promise<ProxyMode>,
 ): ProxyFetch {
   const defaultFetch: typeof fetch = (input, init) => globalThis.fetch(input, init)
   const resolvedBase = baseFetch ?? defaultFetch
   const agents = new Map<string, Dispatcher>()
+  let directAgent: Agent | undefined
   let disposed = false
 
   const wrapped = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     if (disposed) throw new Error('proxy transport is disposed')
+    const explicitMode = mode === undefined ? undefined : await mode()
+    if (explicitMode === 'system') return resolvedBase(input, init)
+    if (explicitMode === 'direct') {
+      if (directAgent === undefined) directAgent = new Agent()
+      return resolvedBase(input, { ...init, dispatcher: directAgent } as RequestInit)
+    }
     const bare = normalizeProxyUrl(await address())
-    if (bare === '') return resolvedBase(input, init)
+    const selectedMode = explicitMode ?? (bare === '' ? 'system' : 'custom')
+    if (selectedMode === 'system') return resolvedBase(input, init)
+    if (bare === '') throw new Error('proxy mode "custom" requires a proxy URL')
     const credentials = await auth?.()
     const proxy = credentials === undefined || credentials.username === ''
       ? bare
@@ -101,8 +141,9 @@ export function createProxyFetch(
     fetch: wrapped,
     async dispose() {
       disposed = true
-      const open = [...agents.values()]
+      const open = [...agents.values(), ...(directAgent === undefined ? [] : [directAgent])]
       agents.clear()
+      directAgent = undefined
       await Promise.all(open.map((agent) => agent.close().catch(/* bestEffort: destroy on close failure */ () => agent.destroy())))
     },
   }

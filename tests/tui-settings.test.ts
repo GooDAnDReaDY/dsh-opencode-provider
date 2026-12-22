@@ -10,6 +10,7 @@ function deps(): OpenCodeTuiSettingsDeps {
     apiKeyRef: () => 'OPENCODE_API_KEY',
     accountSlots: () => [{ id: 'Go #2', label: 'Go #2' }],
     visibleModels: () => ['deepseek-v4.1-flash'],
+    proxyMode: () => 'system',
     proxyUrl: () => '',
     allowCustomEndpoints: () => false,
     activeAccount: () => '',
@@ -38,6 +39,16 @@ test('exposes the proxy URL in connection settings', () => {
   assert.equal(field.group, 'connection')
   assert.deepEqual(field.parse?.('socks5://127.0.0.1:1080'), { kind: 'set', value: 'socks5://127.0.0.1:1080' })
   assert.deepEqual(field.parse?.('  '), { kind: 'clear' })
+})
+
+test('exposes the proxy mode in connection settings', () => {
+  const field = buildOpenCodeTuiSection(deps()).fields.find((entry) => entry.path[0] === 'proxyMode')
+  assert.ok(field)
+  assert.equal(field.group, 'connection')
+  assert.deepEqual(field.options?.map((option) => option.value), ['system', 'direct', 'custom'])
+  assert.equal(field.format?.(undefined), 'system')
+  assert.deepEqual(field.parse?.('direct'), { kind: 'set', value: 'direct' })
+  assert.equal(field.parse?.('auto'), undefined)
 })
 
 test('custom endpoint fields stay locked until allowCustomEndpoints is enabled', () => {

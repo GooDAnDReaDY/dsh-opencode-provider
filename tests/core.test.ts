@@ -120,6 +120,7 @@ test('settings draft and patch keep client edits normalized', () => {
       maxRequestImageBytes: 25165824,
       requestImagePixelBudget: 2458624,
       requestImageMaxBytes: 1048576,
+      proxyMode: 'system',
       proxyUrl: '',
       proxyUsername: '',
       goEnabled: true,
@@ -396,6 +397,12 @@ test('inline tool-result images are rendered by supporting transports', () => {
   )
   const googleParts = (google.contents as Array<{ parts: Array<Record<string, unknown>> }>)[0]?.parts
   assert.ok(googleParts?.some((part) => part.inlineData !== undefined))
+
+  const chat = buildMessages(toolOptions, images)
+  const chatTool = chat.find((message) => message.role === 'tool')
+  assert.ok(Array.isArray(chatTool?.content), 'OpenAI Chat tool content carries image parts')
+  assert.ok(chatTool.content.some((part) => part.type === 'image_url' && part.image_url.url === 'data:image/png;base64,AAAA'))
+  assert.ok(chatTool.content.some((part) => part.type === 'text' && part.text === 'shot'))
 })
 
 test('tool-result images become a placeholder instead of failing the request', () => {
@@ -407,6 +414,35 @@ test('tool-result images become a placeholder instead of failing the request', (
     }],
   } as unknown as GenerateOptions))
   assert.match(String(messages[0]?.content), /image omitted: screenshot\.png/)
+})
+
+test('offloaded tool-result images stay placeholders while inline images are sent', () => {
+  const attachment = { attachmentId: 'img-1', name: 'screenshot.png' } as never
+  const images = new Map([['img-1', {
+    mediaType: 'image/png',
+    base64: 'AAAA',
+    dataUrl: 'data:image/png;base64,AAAA',
+    width: 1,
+    height: 1,
+  }]])
+  const withMap = buildMessages(options({
+    messages: [{
+      role: 'tool',
+      toolCallId: 'call-1',
+      content: [{ type: 'text', text: 'meta' }, { type: 'image', attachment }],
+    }],
+  } as unknown as GenerateOptions), images)
+  assert.equal(Array.isArray(withMap[0]?.content), true)
+  assert.ok((withMap[0]?.content as Array<{ type: string }>).some((part) => part.type === 'image_url'))
+
+  const offloaded = buildMessages(options({
+    messages: [{
+      role: 'tool',
+      toolCallId: 'call-1',
+      content: [{ type: 'image', attachment, offloaded: true } as never],
+    }],
+  } as unknown as GenerateOptions), images)
+  assert.equal(offloaded[0]?.content, '[image omitted: screenshot.png]')
 })
 
 test('images are rejected with a clear code', () => {

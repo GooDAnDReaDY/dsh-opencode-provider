@@ -21,5 +21,5 @@ test('OpenAPI security schemes match the admin token headers', () => {
   assert.doesNotMatch(spec, /name: token/)
   assert.doesNotMatch(spec, /ready:/)
   assert.match(spec, /failedAt:/)
-  assert.match(spec, /version: 0\.5\.53/)
+  assert.match(spec, /version: 0\.5\.55/)
 })
