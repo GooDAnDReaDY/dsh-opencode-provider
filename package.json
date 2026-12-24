@@ -1,6 +1,6 @@
 {
   "name": "@goodandready/dsh-opencode-provider",
-  "version": "0.5.55",
+  "version": "0.5.56",
   "description": "OpenCode / OpenCode Go LLM provider plugin for DeepSeek Harness (dsh).",
   "license": "MIT",
   "type": "module",
@@ -18,7 +18,7 @@
     "./cordis.patch.yml": "./cordis.patch.yml"
   },
   "files": [
-    "lib",
+    "lib/",
     "!lib/**/*.map",
     "cordis.patch.yml",
     "README.md",
@@ -27,14 +27,15 @@
     "CHANGELOG.md",
     "LICENSE",
     "NOTICE",
-    "media/visual-verification.png"
+    "media/visual-verification.png",
+    "SECURITY.md"
   ],
   "publishConfig": {
     "access": "public"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/GooDAnDReaDY/dsh-opencode-provider.git"
+    "url": "https://github.com/GooDAnDReaDY/dsh-opencode-provider.git"
   },
   "bugs": {
     "url": "https://github.com/GooDAnDReaDY/dsh-opencode-provider/issues"
@@ -70,8 +71,8 @@
     "dsh": ">=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.2.4-0 || >=0.3.0-0 <0.4.0-0"
   },
   "scripts": {
-    "build": "tsdown",
-    "prepare": "tsdown 1>&2",
+    "build": "tsdown && node scripts/copy-kit.mjs",
+    "prepare": "npm run build 1>&2",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test \"tests/*.test.ts\" \"tests/*.test.tsx\"",
     "check": "npm run typecheck && npm run budget && npm test && npm run build && node scripts/smoke-client.mjs && npm run pack:check",
@@ -79,7 +80,8 @@
     "sync:models": "node scripts/sync-models.mjs",
     "test:engine": "node scripts/test-engines.mjs",
     "pack:check": "node scripts/pack-check.mjs",
-    "budget": "node scripts/line-budget.mjs"
+    "budget": "node scripts/line-budget.mjs",
+    "check:self": "node scripts/dsh-plugin-check.mjs --root ."
   },
   "keywords": [
     "dsh",
