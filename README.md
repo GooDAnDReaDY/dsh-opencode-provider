@@ -331,3 +331,6 @@ Security reviews and automated regression tests run on every release candidate. 
 
 MIT © [GooDAnDReaDY](https://github.com/GooDAnDReaDY). See [LICENSE](./LICENSE) and [NOTICE](./NOTICE).
 
+## Requirements
+
+- DeepSeek Harness (`dsh`), `engines.dsh`: `>=0.2.1-rc.2 <0.2.3-0 || >=0.2.2-0 <0.2.3-0 || >=0.2.3-0 <0.2.4-0 || >=0.3.0-0 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0`.
