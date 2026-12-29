@@ -1,4 +1,6 @@
 import type {
+  BudgetHardCapAction,
+  ContextGuardMode,
   FallbackTrigger,
   PromptCachingMode,
   SecretRedactionMode,
@@ -39,7 +41,12 @@ export interface Draft {
   showSwitchNotice: boolean
   activeAccount: string
   usageDisplay: 'auto' | 'always' | 'off'
-  accounts: Array<{ label: string; apiKeyEnv: string }>
+  accounts: Array<{
+    label: string
+    apiKeyEnv: string
+    maxConcurrentPerAccount?: string
+    maxRpmPerAccount?: string
+  }>
   modelAccountRules: Array<{ pattern: string; account: string }>
   quotaFallbackModel: string
   autoSwitch: boolean
@@ -61,6 +68,19 @@ export interface Draft {
   promptCachingMinChars: string
   toolSchemaOptimization: ToolSchemaOptimization
   toolDescriptionMaxChars: string
+  budgetsDailyUsd: string
+  budgetsWeeklyUsd: string
+  budgetsSessionUsd: string
+  budgetsSoftThresholdPct: string
+  budgetsOnHardCap: BudgetHardCapAction
+  budgetsFallbackModelId: string
+  budgetAccounts: Array<{ account: string; dailyUsd: string; weeklyUsd: string }>
+  maxConcurrentPerAccount: string
+  maxRpmPerAccount: string
+  queueTimeoutMs: string
+  contextGuardMode: ContextGuardMode
+  contextGuardWarnThresholdPct: string
+  contextGuardLargeContextModelId: string
 }
 
 export function parseSecretList(text: string): string[] {
@@ -135,6 +155,13 @@ export function validateFallbackDraft(
 
 export function draftOf(state: HostState): Draft {
   const allIds = state.models.map((model) => model.id)
+  const budgets = state.config.budgets ?? {
+    softThresholdPct: 80,
+    onHardCap: 'block' as const,
+    fallbackModelId: '',
+    accounts: {},
+  }
+  const guard = state.config.contextGuard ?? { mode: 'warn' as const, warnThresholdPct: 85, largeContextModelId: '' }
   return {
     revision: state.revision ?? 0,
     apiKeyEnv: state.config.apiKeyEnv,
@@ -171,7 +198,16 @@ export function draftOf(state: HostState): Draft {
     showSwitchNotice: state.config.showSwitchNotice === true,
     activeAccount: state.config.activeAccount,
     usageDisplay: state.config.usageDisplay,
-    accounts: state.config.accounts.map((account) => ({ ...account })),
+    accounts: state.config.accounts.map((account) => ({
+      label: account.label,
+      apiKeyEnv: account.apiKeyEnv,
+      ...(account.maxConcurrentPerAccount === undefined
+        ? {}
+        : { maxConcurrentPerAccount: String(account.maxConcurrentPerAccount) }),
+      ...(account.maxRpmPerAccount === undefined
+        ? {}
+        : { maxRpmPerAccount: String(account.maxRpmPerAccount) }),
+    })),
     modelAccountRules: state.config.modelAccountRules.map((rule) => ({ ...rule })),
     quotaFallbackModel: state.config.quotaFallbackModel,
     autoSwitch: state.config.autoSwitch !== false,
@@ -196,6 +232,23 @@ export function draftOf(state: HostState): Draft {
     promptCachingMinChars: String(state.config.promptCachingMinChars ?? 1024),
     toolSchemaOptimization: state.config.toolSchemaOptimization ?? 'off',
     toolDescriptionMaxChars: String(state.config.toolDescriptionMaxChars ?? 240),
+    budgetsDailyUsd: budgets.dailyUsd === undefined ? '' : String(budgets.dailyUsd),
+    budgetsWeeklyUsd: budgets.weeklyUsd === undefined ? '' : String(budgets.weeklyUsd),
+    budgetsSessionUsd: budgets.sessionUsd === undefined ? '' : String(budgets.sessionUsd),
+    budgetsSoftThresholdPct: String(budgets.softThresholdPct ?? 80),
+    budgetsOnHardCap: budgets.onHardCap ?? 'block',
+    budgetsFallbackModelId: budgets.fallbackModelId ?? '',
+    budgetAccounts: Object.entries(budgets.accounts ?? {}).map(([account, limits]) => ({
+      account,
+      dailyUsd: limits.dailyUsd === undefined ? '' : String(limits.dailyUsd),
+      weeklyUsd: limits.weeklyUsd === undefined ? '' : String(limits.weeklyUsd),
+    })),
+    maxConcurrentPerAccount: String(state.config.maxConcurrentPerAccount ?? 0),
+    maxRpmPerAccount: String(state.config.maxRpmPerAccount ?? 0),
+    queueTimeoutMs: String(state.config.queueTimeoutMs ?? 30_000),
+    contextGuardMode: guard.mode ?? 'warn',
+    contextGuardWarnThresholdPct: String(guard.warnThresholdPct ?? 85),
+    contextGuardLargeContextModelId: guard.largeContextModelId ?? '',
   }
 }
 
@@ -205,6 +258,14 @@ export function numberOrNull(text: string): number | null {
   const value = Number(trimmed)
   if (!Number.isInteger(value) || value < 0) throw new Error(`Invalid number: ${text}`)
   return value
+}
+
+function decimalOrNull(text: string): number | null {
+  const trimmed = text.trim()
+  if (trimmed === '') return null
+  const value = Number(trimmed)
+  if (!Number.isFinite(value) || value < 0) throw new Error(`Invalid number: ${text}`)
+  return Math.round(value * 1_000_000) / 1_000_000
 }
 
 function numberRecordOrNull(record: Record<string, string>): Record<string, number> {
@@ -252,7 +313,16 @@ export function patchOf(draft: Draft): Record<string, unknown> {
     activeAccount: draft.activeAccount.trim(),
     usageDisplay: draft.usageDisplay,
     accounts: draft.accounts
-      .map((account) => ({ label: account.label.trim(), apiKeyEnv: account.apiKeyEnv.trim() }))
+      .map((account) => {
+        const maxConcurrent = numberOrNull(account.maxConcurrentPerAccount ?? '')
+        const maxRpm = numberOrNull(account.maxRpmPerAccount ?? '')
+        return {
+          label: account.label.trim(),
+          apiKeyEnv: account.apiKeyEnv.trim(),
+          ...(maxConcurrent === null ? {} : { maxConcurrentPerAccount: maxConcurrent }),
+          ...(maxRpm === null ? {} : { maxRpmPerAccount: maxRpm }),
+        }
+      })
       .filter((account) => account.label !== '' || account.apiKeyEnv !== ''),
     modelAccountRules: draft.modelAccountRules
       .map((rule) => ({ pattern: rule.pattern.trim(), account: rule.account.trim() }))
@@ -284,7 +354,39 @@ export function patchOf(draft: Draft): Record<string, unknown> {
     promptCachingMinChars: numberOrNull(draft.promptCachingMinChars),
     toolSchemaOptimization: draft.toolSchemaOptimization,
     toolDescriptionMaxChars: numberOrNull(draft.toolDescriptionMaxChars),
+    budgets: {
+      dailyUsd: decimalOrNull(draft.budgetsDailyUsd),
+      weeklyUsd: decimalOrNull(draft.budgetsWeeklyUsd),
+      sessionUsd: decimalOrNull(draft.budgetsSessionUsd),
+      softThresholdPct: numberOrNull(draft.budgetsSoftThresholdPct),
+      onHardCap: draft.budgetsOnHardCap,
+      fallbackModelId: draft.budgetsFallbackModelId.trim(),
+      accounts: patchBudgetAccounts(draft.budgetAccounts),
+    },
+    maxConcurrentPerAccount: numberOrNull(draft.maxConcurrentPerAccount),
+    maxRpmPerAccount: numberOrNull(draft.maxRpmPerAccount),
+    queueTimeoutMs: numberOrNull(draft.queueTimeoutMs),
+    contextGuard: {
+      mode: draft.contextGuardMode,
+      warnThresholdPct: numberOrNull(draft.contextGuardWarnThresholdPct),
+      largeContextModelId: draft.contextGuardLargeContextModelId.trim(),
+    },
   }
+}
+
+function patchBudgetAccounts(
+  rows: Draft['budgetAccounts'],
+): Record<string, { dailyUsd: number | null; weeklyUsd: number | null }> {
+  const out: Record<string, { dailyUsd: number | null; weeklyUsd: number | null }> = {}
+  for (const row of rows) {
+    const account = row.account.trim()
+    if (account === '') continue
+    const dailyUsd = decimalOrNull(row.dailyUsd)
+    const weeklyUsd = decimalOrNull(row.weeklyUsd)
+    if (dailyUsd === null && weeklyUsd === null) continue
+    out[account] = { dailyUsd, weeklyUsd }
+  }
+  return out
 }
 
 export function same(a: Draft, b: Draft): boolean {

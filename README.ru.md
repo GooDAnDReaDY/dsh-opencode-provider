@@ -101,6 +101,9 @@ graph LR
 - **Фильтрация исходящих секретов**: `secretRedaction.mode` (`off` по умолчанию, `redact`, `block`) и `notifyUser`. Сканирует system, текст сообщений и tool-result (блоки изображений и файлов пропускаются): PEM-ключи, известные префиксы токенов, credentials в URL, проверенные пользовательские regex и точный allowlist. `redact` заменяет совпадения на `[REDACTED:TYPE#N]`; `block` локально останавливает запрос с `LlmError` кодом `SECRET_DETECTED` и только типами правил. В request log пишутся только `redactedCount`/`ruleTypes`; в настройках есть локальный тест паттерна, а `notifyUser` показывает уведомление в composer.
 - **Кэширование промптов (Anthropic)**: `promptCaching` по умолчанию `auto` для Claude и `promptCachingMinChars` 1024. До 4 ephemeral-точек `cache_control` (system, tools, последние сообщения) с сохранением существующих меток; `cache_read_input_tokens`/`cache_creation_input_tokens` читаются из `message_start` и `message_delta`. Аналитика показывает блок Prompt cache с hit rate и оценкой экономии; cache read считается как 0.1×, cache write — 1.25× input, если gateway не передал свои ставки.
 - **Оптимизация схем инструментов**: `toolSchemaOptimization` (`off` по умолчанию, `safe`, `aggressive`) и `toolDescriptionMaxChars` (240). Safe удаляет `$schema`/`$id`, лишние пробелы, пустые description и избыточные title, детерминированно сортирует ключи; aggressive дополнительно сокращает описания, сохраняя первое предложение и enum. Ключевые слова валидации не меняются, результаты кэшируются в LRU 32, `toolSchemaSavedChars`/`toolSchemaSavedTokens` попадают в лог и аналитику.
+- **Бюджетные лимиты**: необязательные USD-лимиты `dailyUsd` / `weeklyUsd` / `sessionUsd` на провайдера и отдельные аккаунты. Дневные/недельные периоды считаются по UTC (неделя с понедельника 00:00 UTC), сессионные — по id текущей сессии DSH; расход берется из персистентного request log, поэтому рестарт не сбрасывает дневной/недельный счётчик. Мягкий порог предупреждает один раз за период/сессию, жёсткий лимит выполняет `onHardCap` (`block` → `BUDGET_EXCEEDED`, `rotate_account` или `fallback_free` на `fallbackModelId`). Запросы без известной цены учитываются как `$0` с пометкой `unpricedRequests`; `/state` и `/analytics` отдают статус бюджетов (`ok`/`soft`/`hard`), а снятие/увеличение лимита применяется со следующего запроса без рестарта.
+- **Шейпер параллельности и RPM**: необязательные `maxConcurrentPerAccount` и `maxRpmPerAccount` на аккаунт с FIFO-очередью и `queueTimeoutMs` (`QUEUE_TIMEOUT`); отмена через `AbortSignal` мгновенно удаляет запрос из очереди, слот освобождается в `finally` при успехе, ошибке или отмене. Если предпочтительный аккаунт занят, а другой свободен (без жёсткого pinned-ограничения), запрос сразу уходит на свободный аккаунт; `0` полностью прозрачно. `/state` отдаёт `inFlight`/`queued` по аккаунтам и полный снимок `/state.shaper`.
+- **Оценка контекста и Context Guard**: быстрая локальная эвристика перед отправкой (`system + tools + messages + images`, отдельные коэффициенты латиницы/кириллицы/CJK, JSON-схемы инструментов, code-блоки и фиксированные 1024 токена на изображение). `contextGuard.mode` по умолчанию `warn` (пишет предупреждение с разбивкой и метаданные `estimatedInputTokens`, `contextWindow`, `contextUtilizationPct`, `contextBreakdown` в request log; никогда не блокирует), `off` отключает оценку, а `auto_upgrade_window` при ≥98% перенаправляет запрос на `largeContextModelId` до сети.
 - **Sidebar-карточка квот**: режим **Auto / Always / Off** в разделе **Sidebar**; `Auto` показывает карточку при наличии Go-расхода, `Off` останавливает фоновый polling.
 - **Квоты по каждому аккаунту**: отображение индивидуального расхода за 5 часов, неделю и месяц; активный аккаунт управляет сайдбаром и панелью.
 - **Runway по каждому аккаунту**: оценка времени до исчерпания по среднему темпу каждого окна; отмечается первое окно, которое закончится раньше сброса. Оценка приблизительная: API отдаёт только текущий процент и время сброса.
@@ -111,7 +114,7 @@ graph LR
 - **Липкий аккаунт**: последний успешный аккаунт предпочитается в том же диалоге и сохраняется между перезапусками в локальном `sticky.json` (только хешированные session id и fingerprint ключей); явные правила модели, закреплённый аккаунт и квотный fallback имеют приоритет.
 - **Трассировка маршрутизации**: панель квот показывает последние решения (`rule`, `sticky`, `rotation`, `quota-fallback`, `model-fallback`) без промптов и ключей.
 - **Статистика по аккаунтам**: в request log пишутся `ok`, `latencyMs`, `ttftMs` и `error`; heatmap показывает таблицу запросов, ошибок и средних latency/TTFT по каждому аккаунту.
-- **Почасовой Heatmap запросов**: сетка «день недели × час» в локальном времени плюс суточная полоса агрегации. Фильтры переключают отображение между всеми запросами, конкретной моделью и аккаунтом. Лог `~/.dsh/storages/dsh-opencode/requests.jsonl` хранит только метаданные `{at, provider, model, purpose, account, reason, ok, latencyMs, ttftMs, error, attempts, requestedModel, retryReason, session, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, redactedCount, ruleTypes, toolSchemaSavedChars, toolSchemaSavedTokens}` (опциональные поля опускаются, когда неприменимы; промпты, ответы, ключи и значения секретов не сохраняются).
+- **Почасовой Heatmap запросов**: сетка «день недели × час» в локальном времени плюс суточная полоса агрегации. Фильтры переключают отображение между всеми запросами, конкретной моделью и аккаунтом. Лог `~/.dsh/storages/dsh-opencode/requests.jsonl` хранит только метаданные `{at, provider, model, purpose, account, reason, ok, latencyMs, ttftMs, error, attempts, requestedModel, retryReason, session, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, redactedCount, ruleTypes, toolSchemaSavedChars, toolSchemaSavedTokens, estimatedInputTokens, contextWindow, contextUtilizationPct, contextBreakdown}` (опциональные поля опускаются, когда неприменимы; промпты, ответы, ключи и значения секретов не сохраняются).
 - **Стабильный заголовок `x-opencode-session`**: вычисляется из устойчивого ID сессии DSH, обеспечивая одинаковый ключ маршрутизации при повторах и диалоге.
 - **Живой каталог моделей**: автоматическое чтение `/v1/models` с резервным fallback из `models.dev`.
 - **Режимы прокси**: live-параметр `proxyMode` (`system`, `direct` или `custom`) управляет инференсом, каталогом и проверкой квот. `system` следует окружению хоста `HTTP_PROXY`/`HTTPS_PROXY`; `direct` принудительно идёт напрямую, игнорируя прокси-окружение; `custom` использует `proxyUrl` (HTTP, HTTPS или SOCKS5) с переиспользуемым dispatcher. Поведение по умолчанию не изменилось: пустой `proxyUrl` наследует системный прокси хоста, `proxyUrl: ""` не означает direct; старые конфиги с непустым `proxyUrl` остаются custom. `proxyUsername` и пароль из credential-сервиса включают Basic auth для HTTP и SOCKS5; пароль не возвращается в браузер. В режиме `system` также можно добавить `opencode.ai` в `NO_PROXY`, чтобы обойти прокси хоста.
@@ -174,6 +177,11 @@ dsh plugin --profile web add @goodandready/dsh-opencode-provider@<version>
     # promptCachingMinChars: 1024
     # toolSchemaOptimization: off
     # toolDescriptionMaxChars: 240
+    # budgets: { dailyUsd: 5, weeklyUsd: 25, softThresholdPct: 80, onHardCap: block, fallbackModelId: "", accounts: { "Go #2": { dailyUsd: 2 } } }
+    # maxConcurrentPerAccount: 0
+    # maxRpmPerAccount: 0
+    # queueTimeoutMs: 30000
+    # contextGuard: { mode: warn, warnThresholdPct: 85, largeContextModelId: "" }
     accounts:
       - label: Go #2
         apiKeyEnv: OPENCODE_API_KEY_2
@@ -214,6 +222,9 @@ modelAccountRules:
 - **Models**: поиск, обновление каталога, фильтрация allowlist, переопределение транспорта и просмотр стоимости токенов.
 - **Model fallback**: включение межмодельного fallback, выбор триггеров и редактор цепочек с проверкой циклов и неизвестных моделей.
 - **Secret redaction**: режимы `Off` / `Redact` / `Block`, уведомление composer, пользовательские regex и allowlist, локальный тест паттерна с предпросмотром.
+- **Budgets**: дневные/недельные/сессионные USD-лимиты, мягкий порог, политика жёсткого лимита (`block` / `fallback_free` / `rotate_account`), fallback-модель и переопределения по аккаунтам; при включённой карточке квот в сайдбаре отображаются строки прогресса бюджета.
+- **Concurrency & rate shaper**: глобальные и по-аккаунтные лимиты `maxConcurrentPerAccount` / `maxRpmPerAccount`, `queueTimeoutMs`; `/state` отдаёт живые счётчики `inFlight` / `queued`.
+- **Context guard**: режимы `off` / `warn` / `auto_upgrade_window`, порог предупреждения и выбор модели с большим контекстом.
 - **Connection**: таймауты, базовые URL, прокси, admin token, переключатели маршрутов, повтор оборванного потока, таймаут первого токена, кэширование промптов с минимальной длиной и режим оптимизации схем инструментов с лимитом описания.
 - **Plugin update**: статус версии и кнопка **Update now**.
 
@@ -247,6 +258,31 @@ toolDescriptionMaxChars: 240
 ```
 
 Фильтрация секретов выполняется локально до отправки запроса в любой транспорт и не мутирует исходные сообщения DSH; блоки изображений и файлов пропускаются. Встроенные паттерны покрывают PEM-ключи, `sk-ant-*`/`sk-proj-*`/`sk-*`, GitHub-токены, AWS-ключи, Slack-токены и credentials в URL; пользовательские regex ограничены 32 паттернами по 200 символов, вложенные квантификаторы, неоднозначные повторения/перекрывающиеся квантификаторы и обратные ссылки отклоняются, сканирование — до 256 KiB сообщения. Allowlist сравнивает точные значения. `redact` нумерует плейсхолдеры по типу (`[REDACTED:OPENAI_KEY#1]`); `block` не обращается к сети и возвращает `SECRET_DETECTED` только с типами правил. Некорректные паттерны из статического конфига остаются видны в настройках для исправления, а runtime их пропускает; `/config` отклоняет неверные значения redaction/prompt caching/tool schema с 400. Кэширование промптов работает только для Claude; существующие `cache_control` сохраняются и учитываются в лимите четырёх точек. Оптимизация схем инструментов кэширует одинаковые входы в LRU 32; `off` ничего не меняет. Кнопка локального теста в карточке Secret redaction показывает предпросмотр без сетевых запросов.
+
+### Бюджеты, шейпер запросов и Context Guard
+
+Настраивается в **Настройки → OpenCode** или в YAML:
+
+```yaml
+budgets:
+  dailyUsd: 5                    # пустое значение отключает лимит
+  weeklyUsd: 25
+  sessionUsd: 2
+  softThresholdPct: 80
+  onHardCap: block               # block | fallback_free | rotate_account
+  fallbackModelId: ""
+  accounts:
+    Go #2: { dailyUsd: 2, weeklyUsd: 10 }
+maxConcurrentPerAccount: 2       # 0 отключает
+maxRpmPerAccount: 60             # 0 отключает
+queueTimeoutMs: 30000            # 0 отключает таймаут очереди
+contextGuard:
+  mode: warn                     # off | warn | auto_upgrade_window
+  warnThresholdPct: 85
+  largeContextModelId: ""
+```
+
+Бюджеты проверяются до отправки запроса по персистентным записям request log. Дневной период сбрасывается в 00:00 UTC, недельный — в понедельник 00:00 UTC, сессионный следует за id текущей сессии DSH. Мягкий порог логирует предупреждение и создаёт одно composer-уведомление за период/сессию; жёсткий лимит возвращает структурированную ошибку `BUDGET_EXCEEDED` (лимит, расход, время сброса), ротирует аккаунт или перенаправляет на `fallbackModelId`. Запросы с неизвестной ценой считаются как `$0` с `unpricedRequests`. `GET /dsh-opencode/state` и `/analytics` отдают `budgets`, а `/state.accounts[]` — живые счётчики `inFlight`/`queued`. Шейпер ограничивает параллельность и RPM на аккаунт через FIFO-очередь; отмена по `AbortSignal` мгновенна, при превышении `queueTimeoutMs` возвращается `QUEUE_TIMEOUT` с сохранением failover. Ограничения аккаунта задаются `accounts[].maxConcurrentPerAccount`/`maxRpmPerAccount`. Context Guard — эвристика без блокировки в режиме `warn`; `auto_upgrade_window` при ≥98% переключает модель до сети и пишет оценку в request log.
 
 ## Команды CLI
 
@@ -290,6 +326,12 @@ toolDescriptionMaxChars: 240
 - Оценки запросов подписки — публичные оценки OpenCode, а не жёсткие квоты; последнее слово за шлюзом.
 - «Usage by model» агрегирует локальный projection-кэш и относит всю сессию к последней использованной модели; fallback-запросы, для которых в request log записаны сессия и токены, переатрибутируются фактической модели, остальные остаются приблизительными. Тексты запросов и заголовки не читаются.
 - У маршрута `opencode-direct` (Console) нет пер-модельного лимита; основной сценарий — Go.
+
+## Визуальная проверка
+
+![OpenCode: бюджеты, шейпер, Context Guard и панель квот](media/visual-verification.png)
+
+Визуальная проверка кандидата 0.5.60 в тестовом профиле DSH Web (светлая тема): карточка Budgets с лимитами по аккаунтам, Concurrency and rate shaper, настройки Token estimator и Context Guard, а также строки прогресса бюджетов в карточке и панели квот.
 
 ## Лицензия
 

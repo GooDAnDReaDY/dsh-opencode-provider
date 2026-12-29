@@ -17,7 +17,7 @@ export const DEFAULT_GO_API_BASE = 'https://opencode.ai/inference/go'
 export const DEFAULT_GO_ZEN_BASE = 'https://opencode.ai/zen/go/v1'
 export const DEFAULT_USAGE_URL = 'https://opencode.ai/zen/go/v1/usage'
 export const DEFAULT_AUTH_ENTRY = 'opencode-go'
-export const DEFAULT_USER_AGENT = 'dsh-opencode-provider/0.5.59'
+export const DEFAULT_USER_AGENT = 'dsh-opencode-provider/0.5.60'
 export const DEFAULT_MAX_TOOLS = 128
 export const DEFAULT_CONTEXT_WINDOW = 262_144
 export const DEFAULT_MAX_TOKENS = 32_768
@@ -31,6 +31,9 @@ export const DEFAULT_CATALOG_REFRESH_MINUTES = 10
 export const DEFAULT_PROXY_PASSWORD_REF = 'OPENCODE_PROXY_PASSWORD'
 export const DEFAULT_PROMPT_CACHING_MIN_CHARS = 1024
 export const DEFAULT_TOOL_DESCRIPTION_MAX_CHARS = 240
+export const DEFAULT_BUDGET_SOFT_THRESHOLD_PCT = 80
+export const DEFAULT_QUEUE_TIMEOUT_MS = 30_000
+export const DEFAULT_CONTEXT_GUARD_WARN_PCT = 85
 export const MAX_ACCOUNTS = 20
 
 export type TransportId = 'openai-chat' | 'openai-responses' | 'anthropic' | 'google'
@@ -40,7 +43,46 @@ export type FallbackTrigger = 'rate_limit' | 'quota' | 'server_error' | 'timeout
 export type SecretRedactionMode = 'off' | 'redact' | 'block'
 export type PromptCachingMode = 'auto' | 'off'
 export type ToolSchemaOptimization = 'off' | 'safe' | 'aggressive'
+export type BudgetHardCapAction = 'block' | 'fallback_free' | 'rotate_account'
+export type ContextGuardMode = 'off' | 'warn' | 'auto_upgrade_window'
 export const DEFAULT_FALLBACK_ON: readonly FallbackTrigger[] = ['rate_limit', 'quota', 'server_error']
+
+export interface AccountBudgetConfig {
+  dailyUsd?: number
+  weeklyUsd?: number
+}
+
+export interface BudgetsConfig {
+  dailyUsd?: number
+  weeklyUsd?: number
+  sessionUsd?: number
+  softThresholdPct?: number
+  onHardCap?: BudgetHardCapAction
+  fallbackModelId?: string
+  accounts?: Record<string, AccountBudgetConfig>
+}
+
+export interface ResolvedBudgets {
+  dailyUsd?: number
+  weeklyUsd?: number
+  sessionUsd?: number
+  softThresholdPct: number
+  onHardCap: BudgetHardCapAction
+  fallbackModelId: string
+  accounts: Readonly<Record<string, AccountBudgetConfig>>
+}
+
+export interface ContextGuardConfig {
+  mode?: ContextGuardMode
+  warnThresholdPct?: number
+  largeContextModelId?: string
+}
+
+export interface ResolvedContextGuard {
+  mode: ContextGuardMode
+  warnThresholdPct: number
+  largeContextModelId: string
+}
 
 export interface SecretRedactionConfig {
   mode?: SecretRedactionMode
@@ -60,6 +102,8 @@ export interface AccountConfig {
   label?: string
   apiKeyEnv?: string
   apiKey?: string
+  maxConcurrentPerAccount?: number
+  maxRpmPerAccount?: number
 }
 
 export interface ModelAccountRule {
@@ -178,6 +222,16 @@ export interface Config {
   toolSchemaOptimization?: ToolSchemaOptimization
   /** Description truncation limit for aggressive schema optimization. */
   toolDescriptionMaxChars?: number
+  /** Provider-wide and per-account USD soft/hard budgets. */
+  budgets?: BudgetsConfig
+  /** Per-account concurrent in-flight request limit; 0 disables. */
+  maxConcurrentPerAccount?: number
+  /** Per-account requests-per-minute limit; 0 disables. */
+  maxRpmPerAccount?: number
+  /** Maximum queue wait in ms for a shaper slot; 0 disables the timeout. */
+  queueTimeoutMs?: number
+  /** Pre-flight context utilization warning and optional larger-window upgrade. */
+  contextGuard?: ContextGuardConfig
 }
 
 function markVolatile<T>(schema: T): T {
@@ -224,6 +278,8 @@ export const Config: z<Config> = z.object({
     label: z.string(),
     apiKeyEnv: z.string().role('credential-ref'),
     apiKey: z.string().role('secret'),
+    maxConcurrentPerAccount: z.number().min(0).max(1000).step(1),
+    maxRpmPerAccount: z.number().min(0).max(100_000).step(1),
   })).max(MAX_ACCOUNTS).default([])),
   modelAccountRules: markVolatile(z.array(z.object({
     pattern: z.string(),
@@ -254,6 +310,35 @@ export const Config: z<Config> = z.object({
   promptCachingMinChars: markVolatile(z.number().min(0).max(1_000_000).step(1).default(DEFAULT_PROMPT_CACHING_MIN_CHARS)),
   toolSchemaOptimization: markVolatile(z.union(['off', 'safe', 'aggressive']).default('off')),
   toolDescriptionMaxChars: markVolatile(z.number().min(40).max(2000).step(1).default(DEFAULT_TOOL_DESCRIPTION_MAX_CHARS)),
+  budgets: markVolatile(z.object({
+    dailyUsd: z.number().min(0).max(1_000_000_000),
+    weeklyUsd: z.number().min(0).max(1_000_000_000),
+    sessionUsd: z.number().min(0).max(1_000_000_000),
+    softThresholdPct: z.number().min(0).max(100).step(1).default(DEFAULT_BUDGET_SOFT_THRESHOLD_PCT),
+    onHardCap: z.union(['block', 'fallback_free', 'rotate_account']).default('block'),
+    fallbackModelId: z.string().default(''),
+    accounts: z.dict(z.object({
+      dailyUsd: z.number().min(0).max(1_000_000_000),
+      weeklyUsd: z.number().min(0).max(1_000_000_000),
+    })).default({}),
+  }).default({
+    softThresholdPct: DEFAULT_BUDGET_SOFT_THRESHOLD_PCT,
+    onHardCap: 'block',
+    fallbackModelId: '',
+    accounts: {},
+  })),
+  maxConcurrentPerAccount: markVolatile(z.number().min(0).max(1000).step(1).default(0)),
+  maxRpmPerAccount: markVolatile(z.number().min(0).max(100_000).step(1).default(0)),
+  queueTimeoutMs: markVolatile(z.number().min(0).max(2_147_483_647).step(1).default(DEFAULT_QUEUE_TIMEOUT_MS)),
+  contextGuard: markVolatile(z.object({
+    mode: z.union(['off', 'warn', 'auto_upgrade_window']).default('warn'),
+    warnThresholdPct: z.number().min(0).max(100).step(1).default(DEFAULT_CONTEXT_GUARD_WARN_PCT),
+    largeContextModelId: z.string().default(''),
+  }).default({
+    mode: 'warn',
+    warnThresholdPct: DEFAULT_CONTEXT_GUARD_WARN_PCT,
+    largeContextModelId: '',
+  })),
 })
 
 export interface ResolvedConfig {
@@ -310,6 +395,11 @@ export interface ResolvedConfig {
   promptCachingMinChars: number
   toolSchemaOptimization: ToolSchemaOptimization
   toolDescriptionMaxChars: number
+  budgets: ResolvedBudgets
+  maxConcurrentPerAccount: number
+  maxRpmPerAccount: number
+  queueTimeoutMs: number
+  contextGuard: ResolvedContextGuard
 }
 
 /** Read each volatile field through its live reference, if the loader installed one. */
@@ -439,6 +529,76 @@ function boundedInt(value: unknown, fallback: number, min: number, max: number):
     : fallback
 }
 
+function optionalUsd(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.round(value * 1_000_000) / 1_000_000
+    : undefined
+}
+
+function accountBudgetsOf(value: unknown): Record<string, AccountBudgetConfig> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
+  const out: Record<string, AccountBudgetConfig> = {}
+  for (const [key, entry] of Object.entries(value)) {
+    const account = key.trim()
+    if (!isSafeMapKey(account) || account === '' || typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      continue
+    }
+    const raw = entry as Record<string, unknown>
+    const dailyUsd = optionalUsd(raw.dailyUsd)
+    const weeklyUsd = optionalUsd(raw.weeklyUsd)
+    if (dailyUsd === undefined && weeklyUsd === undefined) continue
+    out[account] = {
+      ...(dailyUsd === undefined ? {} : { dailyUsd }),
+      ...(weeklyUsd === undefined ? {} : { weeklyUsd }),
+    }
+  }
+  return out
+}
+
+function budgetsOf(value: unknown): ResolvedBudgets {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return {
+      softThresholdPct: DEFAULT_BUDGET_SOFT_THRESHOLD_PCT,
+      onHardCap: 'block',
+      fallbackModelId: '',
+      accounts: {},
+    }
+  }
+  const raw = value as Record<string, unknown>
+  const dailyUsd = optionalUsd(raw.dailyUsd)
+  const weeklyUsd = optionalUsd(raw.weeklyUsd)
+  const sessionUsd = optionalUsd(raw.sessionUsd)
+  const onHardCap = raw.onHardCap === 'fallback_free' || raw.onHardCap === 'rotate_account'
+    ? raw.onHardCap
+    : 'block'
+  return {
+    ...(dailyUsd === undefined ? {} : { dailyUsd }),
+    ...(weeklyUsd === undefined ? {} : { weeklyUsd }),
+    ...(sessionUsd === undefined ? {} : { sessionUsd }),
+    softThresholdPct: boundedInt(raw.softThresholdPct, DEFAULT_BUDGET_SOFT_THRESHOLD_PCT, 0, 100),
+    onHardCap,
+    fallbackModelId: typeof raw.fallbackModelId === 'string' ? raw.fallbackModelId.trim() : '',
+    accounts: accountBudgetsOf(raw.accounts),
+  }
+}
+
+function contextGuardOf(value: unknown): ResolvedContextGuard {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return {
+      mode: 'warn',
+      warnThresholdPct: DEFAULT_CONTEXT_GUARD_WARN_PCT,
+      largeContextModelId: '',
+    }
+  }
+  const raw = value as Record<string, unknown>
+  const mode = raw.mode === 'off' || raw.mode === 'auto_upgrade_window' ? raw.mode : 'warn'
+  return {
+    mode,
+    warnThresholdPct: boundedInt(raw.warnThresholdPct, DEFAULT_CONTEXT_GUARD_WARN_PCT, 0, 100),
+    largeContextModelId: typeof raw.largeContextModelId === 'string' ? raw.largeContextModelId.trim() : '',
+  }
+}
+
 function transportRecord(value: unknown): Record<string, TransportId> {
   const raw = stringRecord(value)
   const out: Record<string, TransportId> = {}
@@ -554,5 +714,10 @@ export function resolveConfig(config: Config): ResolvedConfig {
       40,
       2000,
     ),
+    budgets: budgetsOf(config.budgets),
+    maxConcurrentPerAccount: boundedInt(config.maxConcurrentPerAccount, 0, 0, 1000),
+    maxRpmPerAccount: boundedInt(config.maxRpmPerAccount, 0, 0, 100_000),
+    queueTimeoutMs: boundedInt(config.queueTimeoutMs, DEFAULT_QUEUE_TIMEOUT_MS, 0, 2_147_483_647),
+    contextGuard: contextGuardOf(config.contextGuard),
   }
 }

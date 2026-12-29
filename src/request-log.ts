@@ -31,6 +31,22 @@ export interface RequestOutcome {
   ruleTypes?: string[]
   toolSchemaSavedChars?: number
   toolSchemaSavedTokens?: number
+  estimatedInputTokens?: number
+  contextWindow?: number
+  contextUtilizationPct?: number
+  contextBreakdown?: { system: number; tools: number; messages: number; images: number }
+}
+
+export interface RequestSpendRecord {
+  at: number
+  provider: string
+  model: string
+  account: string
+  session: string
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
 }
 
 /** One successful request's usage metadata, used for fallback-aware attribution. */
@@ -122,6 +138,10 @@ export function recordRequest(
           ...(outcome.ruleTypes === undefined || outcome.ruleTypes.length === 0 ? {} : { ruleTypes: outcome.ruleTypes }),
           ...(outcome.toolSchemaSavedChars === undefined ? {} : { toolSchemaSavedChars: outcome.toolSchemaSavedChars }),
           ...(outcome.toolSchemaSavedTokens === undefined ? {} : { toolSchemaSavedTokens: outcome.toolSchemaSavedTokens }),
+          ...(outcome.estimatedInputTokens === undefined ? {} : { estimatedInputTokens: outcome.estimatedInputTokens }),
+          ...(outcome.contextWindow === undefined ? {} : { contextWindow: outcome.contextWindow }),
+          ...(outcome.contextUtilizationPct === undefined ? {} : { contextUtilizationPct: outcome.contextUtilizationPct }),
+          ...(outcome.contextBreakdown === undefined ? {} : { contextBreakdown: outcome.contextBreakdown }),
         }),
   })}\n`
   queue = queue.then(async () => {
@@ -196,6 +216,56 @@ export async function readRequestUsage(
       cacheWriteTokens: cacheWrite,
       ...(savedChars > 0 ? { toolSchemaSavedChars: savedChars } : {}),
       ...(savedTokens > 0 ? { toolSchemaSavedTokens: savedTokens } : {}),
+    })
+  }
+  return out
+}
+
+/** Successful per-request spend facts across every session and account. */
+export async function readRequestSpendRecords(
+  since = 0,
+  until = Date.now(),
+): Promise<RequestSpendRecord[]> {
+  let text: string
+  try {
+    text = await readFile(requestLogPath(), 'utf8')
+  } catch {
+    return []
+  }
+  const out: RequestSpendRecord[] = []
+  for (const line of text.split('\n')) {
+    if (line === '') continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) continue
+    const record = parsed as Record<string, unknown>
+    const at = record.at
+    if (typeof at !== 'number' || !Number.isFinite(at) || at < since || at > until + 60_000) continue
+    if (record.ok !== true) continue
+    const provider = typeof record.provider === 'string' ? record.provider : ''
+    const model = typeof record.model === 'string' ? record.model : ''
+    if (provider === '' || model === '') continue
+    const inputTokens = nonNegative(record.inputTokens)
+    const outputTokens = nonNegative(record.outputTokens)
+    const cacheReadTokens = nonNegative(record.cacheReadTokens)
+    const cacheWriteTokens = nonNegative(record.cacheWriteTokens)
+    if (inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens === 0) continue
+    const account = typeof record.account === 'string' && record.account !== '' ? record.account : 'default'
+    const session = typeof record.session === 'string' ? record.session : ''
+    out.push({
+      at,
+      provider,
+      model,
+      account,
+      session,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
     })
   }
   return out

@@ -1,7 +1,11 @@
 import type {
+  BudgetHardCapAction,
+  ContextGuardMode,
   FallbackTrigger,
   PromptCachingMode,
   ProxyMode,
+  ResolvedBudgets,
+  ResolvedContextGuard,
   ResolvedSecretRedaction,
   SecretRedactionMode,
   ToolSchemaOptimization,
@@ -12,7 +16,7 @@ import type { SubscriptionLimits } from '../subscription-limits.ts'
 import { getAdminToken } from './admin-token.ts'
 
 export type TransportId = 'openai-chat' | 'openai-responses' | 'anthropic' | 'google'
-export type { ProxyMode, PromptCachingMode, SecretRedactionMode, ToolSchemaOptimization } from '../config.ts'
+export type { BudgetHardCapAction, ContextGuardMode, ProxyMode, PromptCachingMode, SecretRedactionMode, ToolSchemaOptimization } from '../config.ts'
 
 export interface PublicConfig {
   apiKeyEnv: string
@@ -46,7 +50,12 @@ export interface PublicConfig {
   contextWindowOverrides: Readonly<Record<string, number>>
   maxOutputTokens: number | null
   maxOutputTokensOverrides: Readonly<Record<string, number>>
-  accounts: ReadonlyArray<{ label: string; apiKeyEnv: string }>
+  accounts: ReadonlyArray<{
+    label: string
+    apiKeyEnv: string
+    maxConcurrentPerAccount?: number
+    maxRpmPerAccount?: number
+  }>
   modelAccountRules: ReadonlyArray<{ pattern: string; account: string }>
   quotaFallbackModel: string
   autoSwitch: boolean
@@ -66,6 +75,65 @@ export interface PublicConfig {
   promptCachingMinChars: number
   toolSchemaOptimization: ToolSchemaOptimization
   toolDescriptionMaxChars: number
+  budgets: ResolvedBudgets
+  maxConcurrentPerAccount: number
+  maxRpmPerAccount: number
+  queueTimeoutMs: number
+  contextGuard: ResolvedContextGuard
+}
+
+export type BudgetPeriod = 'daily' | 'weekly' | 'session'
+export type BudgetStatusLevel = 'ok' | 'soft' | 'hard'
+
+export interface BudgetPeriodStatus {
+  period: BudgetPeriod
+  limitUsd: number
+  spendUsd: number
+  utilizationPct: number
+  status: BudgetStatusLevel
+  resetsAt: number | null
+  unpricedRequests: number
+}
+
+export interface BudgetAccountStatus {
+  account: string
+  daily?: BudgetPeriodStatus
+  weekly?: BudgetPeriodStatus
+}
+
+export interface BudgetStatus {
+  overall: { daily?: BudgetPeriodStatus; weekly?: BudgetPeriodStatus; session?: BudgetPeriodStatus }
+  accounts: BudgetAccountStatus[]
+  softThresholdPct: number
+  onHardCap: BudgetHardCapAction
+  fallbackModelId: string
+  sessionId?: string
+  evaluatedAt: number
+  unpricedRequests: number
+}
+
+export interface BudgetNotice {
+  at: number
+  key: string
+  session?: string
+  period: BudgetPeriod
+  scope: 'overall' | 'account'
+  account?: string
+  limitUsd: number
+  spendUsd: number
+  utilizationPct: number
+  resetsAt: number | null
+}
+
+export interface ShaperAccountSnapshot {
+  account: string
+  inFlight: number
+  queued: number
+  rpmUsed: number
+}
+
+export interface ShaperSnapshot {
+  accounts: ShaperAccountSnapshot[]
 }
 
 export interface RoutingTraceRow {
@@ -75,7 +143,8 @@ export interface RoutingTraceRow {
   requestedModel?: string
   account: string
   session?: string
-  reason: 'rule' | 'sticky' | 'pinned' | 'promoted' | 'default' | 'rotation' | 'quota-fallback' | 'model-fallback'
+  reason: 'rule' | 'sticky' | 'pinned' | 'promoted' | 'default' | 'rotation' | 'quota-fallback'
+    | 'model-fallback' | 'context-guard' | 'budget-fallback'
   fallback: boolean
   ok: boolean
   error?: string
@@ -134,6 +203,8 @@ export interface AccountRow {
   keyStatus: KeyStatus
   usage: UsageState | null
   managed: boolean
+  inFlight?: number
+  queued?: number
 }
 
 export interface HostState {
@@ -151,6 +222,8 @@ export interface HostState {
   service: { usageCheckedAt?: number; usageLatencyMs?: number; usageError?: string; usageStale?: boolean }
   routing: RoutingTraceRow[]
   auth: { entry: string; hasStoredKey: boolean; entries: readonly string[] }
+  budgets?: BudgetStatus
+  shaper?: ShaperSnapshot
   revision?: number
 }
 
@@ -193,7 +266,9 @@ export interface RoutingNotices {
   enabled?: boolean
   switchEnabled?: boolean
   redactionEnabled?: boolean
+  budgetEnabled?: boolean
   redactions?: RedactionNotice[]
+  budgetWarnings?: BudgetNotice[]
 }
 
 export function fetchNotices(): Promise<RoutingNotices> {
@@ -397,6 +472,7 @@ export interface AnalyticsReport {
   sessions: SessionUsageRow[]
   partial?: boolean
   heatmap?: RequestHeatmap
+  budgets?: BudgetStatus
 }
 
 export function fetchAnalytics(days = 30): Promise<AnalyticsReport> {

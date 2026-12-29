@@ -3,6 +3,8 @@ import type {
   FallbackTrigger,
   PromptCachingMode,
   ProxyMode,
+  ResolvedBudgets,
+  ResolvedContextGuard,
   ResolvedSecretRedaction,
   ResolvedConfig,
   ToolSchemaOptimization,
@@ -42,7 +44,12 @@ export interface PublicConfig {
   contextWindowOverrides: Readonly<Record<string, number>>
   maxOutputTokens: number | null
   maxOutputTokensOverrides: Readonly<Record<string, number>>
-  accounts: ReadonlyArray<{ label: string; apiKeyEnv: string }>
+  accounts: ReadonlyArray<{
+    label: string
+    apiKeyEnv: string
+    maxConcurrentPerAccount?: number
+    maxRpmPerAccount?: number
+  }>
   modelAccountRules: ReadonlyArray<{ pattern: string; account: string }>
   quotaFallbackModel: string
   autoSwitch: boolean
@@ -62,6 +69,11 @@ export interface PublicConfig {
   promptCachingMinChars: number
   toolSchemaOptimization: ToolSchemaOptimization
   toolDescriptionMaxChars: number
+  budgets: ResolvedBudgets
+  maxConcurrentPerAccount: number
+  maxRpmPerAccount: number
+  queueTimeoutMs: number
+  contextGuard: ResolvedContextGuard
 }
 
 export function publicConfig(config: ResolvedConfig): PublicConfig {
@@ -100,6 +112,12 @@ export function publicConfig(config: ResolvedConfig): PublicConfig {
     accounts: config.accounts.map((account) => ({
       label: typeof account.label === 'string' ? account.label : '',
       apiKeyEnv: typeof account.apiKeyEnv === 'string' ? account.apiKeyEnv : '',
+      ...(typeof account.maxConcurrentPerAccount === 'number' && Number.isFinite(account.maxConcurrentPerAccount)
+        ? { maxConcurrentPerAccount: account.maxConcurrentPerAccount }
+        : {}),
+      ...(typeof account.maxRpmPerAccount === 'number' && Number.isFinite(account.maxRpmPerAccount)
+        ? { maxRpmPerAccount: account.maxRpmPerAccount }
+        : {}),
     })),
     modelAccountRules: config.modelAccountRules.map((rule) => ({
       pattern: rule.pattern,
@@ -128,6 +146,19 @@ export function publicConfig(config: ResolvedConfig): PublicConfig {
     promptCachingMinChars: config.promptCachingMinChars,
     toolSchemaOptimization: config.toolSchemaOptimization,
     toolDescriptionMaxChars: config.toolDescriptionMaxChars,
+    budgets: {
+      ...(config.budgets.dailyUsd === undefined ? {} : { dailyUsd: config.budgets.dailyUsd }),
+      ...(config.budgets.weeklyUsd === undefined ? {} : { weeklyUsd: config.budgets.weeklyUsd }),
+      ...(config.budgets.sessionUsd === undefined ? {} : { sessionUsd: config.budgets.sessionUsd }),
+      softThresholdPct: config.budgets.softThresholdPct,
+      onHardCap: config.budgets.onHardCap,
+      fallbackModelId: config.budgets.fallbackModelId,
+      accounts: Object.fromEntries(Object.entries(config.budgets.accounts).map(([account, limits]) => [account, { ...limits }])),
+    },
+    maxConcurrentPerAccount: config.maxConcurrentPerAccount,
+    maxRpmPerAccount: config.maxRpmPerAccount,
+    queueTimeoutMs: config.queueTimeoutMs,
+    contextGuard: { ...config.contextGuard },
   }
 }
 

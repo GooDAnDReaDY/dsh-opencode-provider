@@ -17,7 +17,7 @@ export function fallbackTriggerAllows(
     if (trigger === 'rate_limit' && code === 'RATE_LIMIT') return true
     if (trigger === 'quota' && code === 'QUOTA') return true
     if (trigger === 'server_error' && (code === 'SERVER' || code === 'EMPTY_RESPONSE')) return true
-    if (trigger === 'timeout' && (code === 'TIMEOUT' || code === 'TRANSPORT')) return true
+    if (trigger === 'timeout' && (code === 'TIMEOUT' || code === 'TRANSPORT' || code === 'QUEUE_TIMEOUT')) return true
   }
   return false
 }

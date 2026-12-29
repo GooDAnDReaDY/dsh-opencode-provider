@@ -1,3 +1,13 @@
+## 0.5.60 (2026-12-29)
+
+### Added
+- **Budget caps (#241)**: provider-wide and per-account USD `dailyUsd` / `weeklyUsd` / `sessionUsd` limits with UTC day/week boundaries (Monday 00:00 UTC) and session-scoped persistent spend derived from `requests.jsonl`; `softThresholdPct` (80), `onHardCap` (`block` default / `rotate_account` / `fallback_free` with `fallbackModelId`), per-account `budgets.accounts` overrides. Soft warnings are emitted once per period/session (`logger.warn` + composer notice via `/notices`); hard caps return structured `BUDGET_EXCEEDED` (limit, spend, reset time), skip exhausted accounts in rotation, or switch to the fallback model. Unknown-price requests count as `$0` with `unpricedRequests`; `/state` and `/analytics` expose budget status (`ok`/`soft`/`hard`), and Settings + quota-card progress rows expose the status. Raised/removed limits apply without restart.
+- **Concurrency & RPM shaper (#248)**: per-account `maxConcurrentPerAccount`, `maxRpmPerAccount` and `queueTimeoutMs` (30s) with a FIFO queue, immediate `AbortSignal` removal, `QUEUE_TIMEOUT` error with failover eligibility, and strict `finally` slot release. A free secondary account is routed immediately unless pinned; `0` stays fully transparent. Per-account overrides are supported on `accounts[]`, and `/state` reports `inFlight` / `queued` plus `/state.shaper`.
+- **Token estimator & Context Guard (#252)**: fast local pre-flight heuristic in `src/token-estimator.ts` covering Latin/Cyrillic/CJK text, JSON tool schemas, code blocks and fixed image tokens (1024/image) with `{estimatedInputTokens, contextWindow, utilizationPct, breakdown}`; `contextGuard.mode` (`warn` default, `off`, `auto_upgrade_window`), `warnThresholdPct` (85) and `largeContextModelId`. Warn mode never blocks and records `estimatedInputTokens`, `contextWindow`, `contextUtilizationPct`, `contextBreakdown` in the request log; auto-upgrade redirects at ≥98% to the larger-window model before dispatch. Settings UI + EN/ZH strings.
+
+### Fixed
+- Audit remediation (#286–#293): account budget checks/notices are scoped to requested candidate accounts; session budgets no longer fall back to a historical session for sessionless requests; token estimator safely handles circular tool arguments and supplementary-plane CJK; shaper pool queue routes to whichever eligible account frees first; BudgetCard account rows keep focus while typing; policy model selects keep configured ids visible; RU README settings list synced. 317 tests.
+
 ## 0.5.59 (2026-12-29)
 
 ### Added

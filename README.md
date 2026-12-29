@@ -98,11 +98,14 @@ graph LR
 - **Outbound secret redaction**: optional `secretRedaction.mode` (`off` default, `redact`, `block`) with `notifyUser`. Scans system text, message text and tool results (image/file blocks are skipped) for PEM private keys, common token prefixes and URL credentials, plus validated custom regexes and an exact allowlist. `redact` replaces matches with `[REDACTED:TYPE#N]`; `block` stops locally with `LlmError` code `SECRET_DETECTED` and rule types only. Request logs record only `redactedCount`/`ruleTypes`; Settings has a local pattern test, and `notifyUser` shows a composer notice.
 - **Prompt caching (Anthropic)**: `promptCaching` defaults to `auto` for Claude models with `promptCachingMinChars` 1024. The Anthropic builder adds up to four ephemeral `cache_control` breakpoints (system, tools, recent message blocks), preserving existing markers, and merges `cache_read_input_tokens`/`cache_creation_input_tokens` from `message_start` and `message_delta`. Analytics shows a Prompt cache block with hit rate and estimated savings; pricing bills cache reads at 0.1× and cache writes at 1.25× input unless the gateway provides explicit rates.
 - **Tool schema optimization**: `toolSchemaOptimization` (`off` default, `safe`, `aggressive`) and `toolDescriptionMaxChars` (240). Safe mode removes `$schema`/`$id`, collapses whitespace, drops empty descriptions and redundant titles, and sorts keys deterministically; aggressive mode also truncates descriptions while keeping the first sentence and enum lists. Validation keywords are preserved, results are LRU-cached (32), and request-log/analytics report `toolSchemaSavedChars`/`toolSchemaSavedTokens`.
+- **Budget caps**: optional provider-wide and per-account USD `dailyUsd` / `weeklyUsd` / `sessionUsd` limits; UTC day/week boundaries (Monday 00:00 UTC) and session-scoped counters derived from the persistent request log, so restarts do not reset spend. Soft threshold warns once per period/session; hard cap follows `onHardCap` (`block` → `BUDGET_EXCEEDED`, `rotate_account`, or `fallback_free` to `fallbackModelId`). Unknown-price requests count as `$0` with an `unpricedRequests` marker. `/state` and `/analytics` expose budget status (`ok`/`soft`/`hard`, spend, limit, reset time); deleting or raising a limit applies without restart for the next request.
+- **Concurrency & rate shaper**: optional per-account `maxConcurrentPerAccount` and `maxRpmPerAccount` with FIFO queueing and `queueTimeoutMs` (`QUEUE_TIMEOUT`); queue cancellation via `AbortSignal` is immediate and slots always release after completion, error or cancellation. When the preferred account is busy and another account is free (no pinned restriction), the request routes to the free account without waiting; `0` leaves the path transparent. `/state` reports per-account `inFlight` and `queued`, and `/state.shaper` exposes the full snapshot.
+- **Token estimator & context guard**: fast local heuristic (`system + tools + messages + images`, with separate Latin/Cyrillic/CJK ratios, JSON tool schemas, code blocks and fixed 1024 tokens per image) estimates input utilization before dispatch. `contextGuard.mode` defaults to `warn` (logs a warning with breakdown and records `estimatedInputTokens`, `contextWindow`, `contextUtilizationPct`, `contextBreakdown` in request log; never blocks), `off` disables it, and `auto_upgrade_window` redirects requests at ≥98% utilization to `largeContextModelId` before any network call.
 - **Per-account quotas**: each account row shows its own 5-hour / weekly / monthly usage, the active account drives the sidebar and quota panel, and the panel lists every account side by side.
 - **Per-account runway**: estimates time to exhaustion from the average burn rate of each window and marks the first window projected to run out before its reset; approximate because the API exposes only the current percentage and reset time.
 - **Model → account rules**: first matching glob pins a preferred account for that model; the other accounts remain fallbacks if it fails or is cooling.
 - **Per-model overrides**: context window and output cap can be changed per model in Settings; `0` omits the output cap for that model.
-- **Request heatmap** in the quota panel: a Monday-first weekday × hour grid in local time, plus a 24-hour aggregate strip underneath. Selectors switch between all requests, any single model, and any single account. A per-account table shows requests, errors and average latency/TTFT. The adapter appends request metadata `{at, provider, model, purpose?, account, reason, ok, latencyMs, ttftMs?, error?, attempts?, requestedModel?, retryReason?, session?, inputTokens?, outputTokens?, cacheReadTokens?, cacheWriteTokens?, redactedCount?, ruleTypes?, toolSchemaSavedChars?, toolSchemaSavedTokens?}` to `~/.dsh/storages/dsh-opencode/requests.jsonl`; no prompt, response, key or detected secret value is stored. Auxiliary `session-title`/`compaction` calls are excluded from the heatmap and exact duplicate records collapse. The log compacts at 2 MB to the newest 5000 lines. Collection starts with this build — the projection cache only has `lastPromptAt`, not per-request timestamps.
+- **Request heatmap** in the quota panel: a Monday-first weekday × hour grid in local time, plus a 24-hour aggregate strip underneath. Selectors switch between all requests, any single model, and any single account. A per-account table shows requests, errors and average latency/TTFT. The adapter appends request metadata `{at, provider, model, purpose?, account, reason, ok, latencyMs, ttftMs?, error?, attempts?, requestedModel?, retryReason?, session?, inputTokens?, outputTokens?, cacheReadTokens?, cacheWriteTokens?, redactedCount?, ruleTypes?, toolSchemaSavedChars?, toolSchemaSavedTokens?, estimatedInputTokens?, contextWindow?, contextUtilizationPct?, contextBreakdown?}` to `~/.dsh/storages/dsh-opencode/requests.jsonl`; no prompt, response, key or detected secret value is stored. Auxiliary `session-title`/`compaction` calls are excluded from the heatmap and exact duplicate records collapse. The log compacts at 2 MB to the newest 5000 lines. Collection starts with this build — the projection cache only has `lastPromptAt`, not per-request timestamps.
 - **Stable `x-opencode-session`** derived from the durable session id, so retries and every turn of a conversation reuse the same routing key.
 - **Live catalog** from `/v1/models` with a generated `models.dev` fallback.
 - **Proxy modes**: live `proxyMode` (`system`, `direct` or `custom`) controls inference, model discovery and usage checks. `system` follows the host `HTTP_PROXY`/`HTTPS_PROXY` environment; `direct` forces direct connections regardless of proxy environment; `custom` uses `proxyUrl` (HTTP, HTTPS or SOCKS5) with a reusable dispatcher. Default behavior is unchanged: empty `proxyUrl` inherits the host/system proxy and `proxyUrl: ""` does not mean direct; older configs with a non-empty `proxyUrl` remain custom. `proxyUsername` and a password in the credential service add Basic auth for HTTP and SOCKS5; passwords are never returned to the browser. With `system`, `opencode.ai` can also be added to `NO_PROXY` to bypass the host proxy.
@@ -204,6 +207,11 @@ Open **Settings → OpenCode → Sidebar** and choose **Quota display: Auto / Al
     # promptCachingMinChars: 1024
     # toolSchemaOptimization: off
     # toolDescriptionMaxChars: 240
+    # budgets: { dailyUsd: 5, weeklyUsd: 25, softThresholdPct: 80, onHardCap: block, fallbackModelId: "", accounts: { "Go #2": { dailyUsd: 2 } } }
+    # maxConcurrentPerAccount: 0
+    # maxRpmPerAccount: 0
+    # queueTimeoutMs: 30000
+    # contextGuard: { mode: warn, warnThresholdPct: 85, largeContextModelId: "" }
     # contextWindowOverrides: { model-id: 65536 }
     # maxOutputTokens: 32768
     accounts:
@@ -284,6 +292,33 @@ Secret redaction runs locally before any transport request. Built-in patterns co
 
 Anthropic caching applies only to Claude models. Existing upstream `cache_control` markers are preserved and counted toward the four-breakpoint limit; prompts smaller than `promptCachingMinChars` are not marked. Tool schema optimization runs before the transport builders and caches identical inputs in a 32-entry LRU; `off` leaves declarations unchanged. The local test button in the Secret redaction card previews redaction with the current draft patterns without sending any request.
 
+### Budget caps, request shaper and context guard
+
+Configure the release-3 controls in **Settings → OpenCode** or YAML:
+
+```yaml
+budgets:
+  dailyUsd: 5                    # unset/empty disables the limit
+  weeklyUsd: 25
+  sessionUsd: 2
+  softThresholdPct: 80
+  onHardCap: block               # block | fallback_free | rotate_account
+  fallbackModelId: ""
+  accounts:
+    Go #2: { dailyUsd: 2, weeklyUsd: 10 }
+maxConcurrentPerAccount: 2       # 0 disables
+maxRpmPerAccount: 60             # 0 disables
+queueTimeoutMs: 30000            # 0 disables the queue timeout
+contextGuard:
+  mode: warn                     # off | warn | auto_upgrade_window
+  warnThresholdPct: 85
+  largeContextModelId: ""
+```
+
+Budgets are evaluated before key dispatch from persistent request-log records. Daily periods reset at 00:00 UTC, weekly periods reset Monday 00:00 UTC, and session limits follow the current DSH session id. The soft threshold logs a warning and records one composer notice per period/session; hard-cap policies block with a structured `BUDGET_EXCEEDED` error (limit, current spend and reset time), rotate to a non-exhausted account, or override the request model to `fallbackModelId`. Requests with unknown model pricing are counted as `$0` and reported via `unpricedRequests`. `GET /dsh-opencode/state` and `GET /dsh-opencode/analytics` include `budgets` status, and `/state.accounts[]` includes live `inFlight`/`queued` counters.
+
+The shaper caps concurrent requests and RPM per account with a FIFO queue. A queued request cancels immediately through `AbortSignal`; exceeding `queueTimeoutMs` returns `QUEUE_TIMEOUT` and remains eligible for normal account/model failover. Per-account overrides can be set with `accounts[].maxConcurrentPerAccount` and `accounts[].maxRpmPerAccount`. The context guard estimator is heuristic only: `warn` never blocks a request, while `auto_upgrade_window` redirects at ≥98% estimated window utilization to `largeContextModelId` before dispatch and records the context estimate in the request log.
+
 ### Request heatmap
 
 The quota panel has a **Request heatmap**: rows are Monday–Sunday, columns are local-time hours, and each cell counts calls made through this adapter (including tool-loop steps and `Test connection`). Auxiliary `session-title` and `compaction` calls are excluded, and exact duplicate records collapse; tool-loop steps are separate adapter requests, so one chat message is not necessarily one cell. Hover a cell to see the exact count. A 24-hour strip below the grid aggregates the same window by hour across all days, so the daily shape stays readable even when the grid is sparse. When more than one model or account has traffic, selectors switch the grid and strip to a single model or account; each option shows its total. The data is append-only metadata in `~/.dsh/storages/dsh-opencode/requests.jsonl`; it never includes prompts, responses or keys. Because the local projection cache stores only the last prompt time per session, the heatmap starts collecting with this build and grows as you use the plugin.
@@ -298,6 +333,9 @@ Open **Settings → OpenCode**:
 - **Models** — search, refresh the live catalog, uncheck models to build an allowlist, override the wire transport per model, and see each model's input/output price plus its Go request estimate (`Go 34.7K/5h`). Hover the estimate for the full Go / Go Plus monthly allowance and 5h/week/month request counts; expand **Subscription limits** for a table of every model with both plans.
 - **Model fallback** — enable cross-model fallback, choose the trigger classes and edit primary → fallback chains with cycle and unknown-model validation; inline errors block saving.
 - **Secret redaction** — choose `Off` / `Redact` / `Block`, toggle the composer notification, edit custom regexes and allowlist entries, and run a local pattern test with a preview.
+- **Budgets** — set daily/weekly/session USD limits, soft threshold, hard-cap policy, fallback model and per-account overrides; the quota card shows progress rows when the sidebar card is enabled.
+- **Concurrency & rate shaper** — global and per-account concurrency/RPM limits plus queue timeout; `/state` exposes live `inFlight`/`queued` counters.
+- **Context guard** — `off` / `warn` / `auto_upgrade_window`, warning threshold and a large-context model selector.
 - **Connection** — API bases, usage endpoint, timeouts, output cap, context override, stream retry toggle, first-token deadline, prompt caching with minimum prompt length, and tool-schema optimization mode/description limit. The OpenCode auth-entry field autocompletes from the keys present in `auth.json`.
 - **Sidebar** — quota display mode `Auto` / `Always` / `Off`. The card refreshes after saving and every 60 seconds while enabled.
 - **Plugin update** — current/latest version, update badge, and **Update now**. It installs the exact registry version through the normal `dsh plugin add` path, blocks a second click while installing, and reports when DSH must be restarted.
@@ -319,9 +357,9 @@ The update is blocked while another update is running, never uses `--force`, and
 
 ## Visual verification
 
-![OpenCode quota and analytics panel](media/visual-verification.png)
+![OpenCode budgets, shaper, context guard and quota panel](media/visual-verification.png)
 
-Visual verification of the 0.5.59 candidate in the DSH Web test profile (light theme): outbound secret redaction with a local preview result, the ReDoS ambiguous-pattern validation error, Connection prompt caching and tool-schema optimization fields, and the Usage analytics Prompt cache hit-rate / savings block.
+Visual verification of the 0.5.60 candidate in the DSH Web test profile (light theme): Budgets with per-account limits, Concurrency and rate shaper, Token estimator & Context Guard settings, and the quota card/quota panel budget progress rows.
 
 ## Command
 

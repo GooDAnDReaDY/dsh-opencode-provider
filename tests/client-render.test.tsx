@@ -11,6 +11,7 @@ import { UsageAnalyticsView } from '../src/client/usage-analytics.tsx'
 import type { HostState } from '../src/client/api.ts'
 import type { Draft } from '../src/client/settings-draft.ts'
 import { FallbackCard, SecretRedactionCard } from '../src/client/settings-sections.tsx'
+import { PolicyCards } from '../src/client/settings-policy-cards.tsx'
 import { CSS } from '../src/client/styles.ts'
 import { dictionaries } from '../src/client/locales.ts'
 import { GO_PROVIDER } from '../src/provider-ids.ts'
@@ -192,6 +193,41 @@ test('renders secret redaction card labels and pattern validation in EN and ZH',
   )
   assert.match(zh, /外发密钥脱敏/)
   assert.match(zh, /测试脱敏/)
+})
+
+test('renders policy cards and keeps configured model ids visible', () => {
+  const state = {
+    models: [
+      { id: 'free-model', name: 'Free', free: true, contextWindow: 128000 },
+      { id: 'paid-model', name: 'Paid', free: false, contextWindow: 1_000_000 },
+    ],
+  } as unknown as HostState
+  const draft = {
+    budgetsDailyUsd: '',
+    budgetsWeeklyUsd: '',
+    budgetsSessionUsd: '',
+    budgetsSoftThresholdPct: '80',
+    budgetsOnHardCap: 'block',
+    budgetsFallbackModelId: 'custom-fallback',
+    budgetAccounts: [{ account: 'A', dailyUsd: '', weeklyUsd: '' }],
+    maxConcurrentPerAccount: '2',
+    maxRpmPerAccount: '',
+    queueTimeoutMs: '30000',
+    accounts: [{ label: 'A', apiKeyEnv: 'A_KEY' }],
+    contextGuardMode: 'warn',
+    contextGuardWarnThresholdPct: '85',
+    contextGuardLargeContextModelId: 'ghost-large',
+  } as unknown as Draft
+  const html = renderToStaticMarkup(
+    <PolicyCards t={tEn} draft={draft} update={() => {}} state={state} />,
+  )
+  assert.match(html, /Budgets/)
+  assert.match(html, /Concurrency and rate shaper/)
+  assert.match(html, /Context guard/)
+  assert.match(html, /value="custom-fallback"/)
+  assert.match(html, /value="ghost-large"/)
+  assert.match(html, /value="free-model"/)
+  assert.match(html, /value="paid-model"/)
 })
 
 test('styles the secret redaction preview with theme tokens', () => {

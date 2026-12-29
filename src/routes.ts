@@ -11,6 +11,7 @@ import type {} from '@deepseek-ai/dsh-settings'
 import { adminAllowed } from './admin-auth.ts'
 import { effectiveModel, modelVisible, clearCatalogCache, catalogStatus, catalogReleaseDate, isNewRelease, livePricingFor } from './catalog.ts'
 import { readModelAnalytics } from './analytics.ts'
+import { buildBudgetStatus, hasBudgets } from './budgets.ts'
 import { NS } from './config.ts'
 import { addManagedCredentialRef, readManagedCredentialRefs, removeManagedCredentialRef } from './managed-credentials.ts'
 import { CONSOLE_PROVIDER, GO_PROVIDER } from './provider-ids.ts'
@@ -108,6 +109,10 @@ async function buildState(ctx: Context, deps: RouteDeps): Promise<Record<string,
     }
   }
   const keyByLabel = new Map(resolved.map((entry) => [entry.label ?? 'default', entry]))
+  const shaperRows = typeof deps.adapter.shaperSnapshot === 'function'
+    ? deps.adapter.shaperSnapshot(slots.map((slot) => slot.label))
+    : []
+  const shaperByLabel = new Map(shaperRows.map((row) => [row.account, row]))
   const accounts: Array<{
     label: string
     ref: string
@@ -120,6 +125,8 @@ async function buildState(ctx: Context, deps: RouteDeps): Promise<Record<string,
     keyStatus: UsageKeyStatus | 'unchecked'
     usage: UsageValue
     managed: boolean
+    inFlight: number
+    queued: number
   }> = []
   for (const slot of slots) {
     let configured = false
@@ -156,6 +163,8 @@ async function buildState(ctx: Context, deps: RouteDeps): Promise<Record<string,
       keyStatus,
       usage,
       managed: slot.ref !== '' && managedRefs.has(slot.ref),
+      inFlight: shaperByLabel.get(slot.label)?.inFlight ?? 0,
+      queued: shaperByLabel.get(slot.label)?.queued ?? 0,
     })
   }
 
@@ -192,6 +201,9 @@ async function buildState(ctx: Context, deps: RouteDeps): Promise<Record<string,
   const usage = displayEntry === undefined
     ? null
     : usageByLabel.get(displayEntry.label ?? 'default') ?? null
+  const budgets = await buildBudgetStatus(config.budgets, {
+    pricingFor: (provider, model) => livePricingFor(provider, model, config),
+  })
   return {
     config: publicConfig(config),
     key: keyInfo,
@@ -211,6 +223,8 @@ async function buildState(ctx: Context, deps: RouteDeps): Promise<Record<string,
       ...(usage?.stale === true ? { usageStale: true } : {}),
     },
     routing: deps.adapter.routingTrace(),
+    shaper: { accounts: shaperRows },
+    budgets,
     auth: {
       entry: config.openCodeAuthEntry,
       hasStoredKey: (await readOpenCodeAuthKey(config.openCodeAuthEntry)) !== undefined,
@@ -275,13 +289,18 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
     const config = deps.config()
     const switchEnabled = config.showSwitchNotice === true
     const redactionEnabled = config.secretRedaction.mode !== 'off' && config.secretRedaction.notifyUser
-    const enabled = switchEnabled || redactionEnabled
+    const budgetEnabled = hasBudgets(config.budgets)
+    const enabled = switchEnabled || redactionEnabled || budgetEnabled
     json(res, 200, {
       enabled,
       switchEnabled,
       redactionEnabled,
+      budgetEnabled,
       events: switchEnabled ? deps.adapter.routingTrace() : [],
       redactions: redactionEnabled ? deps.adapter.redactionTrace() : [],
+      budgetWarnings: budgetEnabled && typeof deps.adapter.budgetTrace === 'function'
+        ? deps.adapter.budgetTrace()
+        : [],
     })
   })
 
@@ -334,11 +353,15 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
     const requested = Number(url.searchParams.get('days') ?? '30')
     const days = Number.isFinite(requested) ? Math.max(1, Math.min(365, Math.trunc(requested))) : 30
     try {
+      const config = deps.config()
       const report = deps.analytics === undefined
-        ? await readModelAnalytics(days, (provider, model) => livePricingFor(provider, model, deps.config()))
+        ? await readModelAnalytics(days, (provider, model) => livePricingFor(provider, model, config))
         : await deps.analytics(days)
       const heatmap = deps.heatmap === undefined ? undefined : await deps.heatmap(days)
-      json(res, 200, heatmap === undefined ? report : { ...report, heatmap })
+      const budgets = await buildBudgetStatus(config.budgets, {
+        pricingFor: (provider, model) => livePricingFor(provider, model, config),
+      })
+      json(res, 200, { ...report, ...(heatmap === undefined ? {} : { heatmap }), budgets })
     } catch (error) {
       fail(res, error, 'analytics failed')
     }

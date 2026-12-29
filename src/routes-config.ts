@@ -12,6 +12,8 @@ import { normalizeProxyUrl, normalizeProxyUsername, parseProxyMode } from './pro
 import {
   cleanAccounts,
   cleanBooleanRecord,
+  cleanBudgets,
+  cleanContextGuard,
   cleanFallbackChains,
   cleanFallbackOn,
   cleanModelAccountRules,
@@ -104,7 +106,13 @@ export function configOps(
       ref: typeof account.apiKeyEnv === 'string' ? account.apiKeyEnv.trim() : '',
       apiKey: typeof account.apiKey === 'string' && account.apiKey.trim() !== '' ? account.apiKey : '',
     }))
-    const accounts: Array<{ label: string; apiKeyEnv: string; apiKey?: string }> = []
+    const accounts: Array<{
+      label: string
+      apiKeyEnv: string
+      apiKey?: string
+      maxConcurrentPerAccount?: number
+      maxRpmPerAccount?: number
+    }> = []
     for (const account of incoming) {
       if (account.apiKeyEnv !== '' && !refAllowed(account.apiKeyEnv, allowedRefs)) {
         throw new HttpError(400, `account credential ref is not allowed: ${account.apiKeyEnv}`, 'BAD_REQUEST')
@@ -157,6 +165,33 @@ export function configOps(
     else throw new HttpError(400, 'toolSchemaOptimization must be off, safe or aggressive', 'BAD_REQUEST')
   }
   if ('toolDescriptionMaxChars' in patch) set('toolDescriptionMaxChars', patch.toolDescriptionMaxChars)
+  if ('budgets' in patch) {
+    set('budgets', patch.budgets === null || patch.budgets === undefined
+      ? null
+      : cleanBudgets(patch.budgets, current.budgets))
+  }
+  for (const [field, max] of [
+    ['maxConcurrentPerAccount', 1000],
+    ['maxRpmPerAccount', 100_000],
+    ['queueTimeoutMs', 2_147_483_647],
+  ] as const) {
+    if (!(field in patch)) continue
+    const value = patch[field]
+    if (value === null || value === undefined) {
+      set(field, null)
+      continue
+    }
+    if (typeof value !== 'number' || !Number.isFinite(value)
+      || Math.trunc(value) !== value || value < 0 || value > max) {
+      throw new HttpError(400, `${field} must be an integer between 0 and ${max}`, 'BAD_REQUEST')
+    }
+    set(field, value)
+  }
+  if ('contextGuard' in patch) {
+    set('contextGuard', patch.contextGuard === null || patch.contextGuard === undefined
+      ? null
+      : cleanContextGuard(patch.contextGuard, current.contextGuard))
+  }
   if ('secretRedaction' in patch) {
     if (patch.secretRedaction === null || patch.secretRedaction === undefined) {
       set('secretRedaction', null)

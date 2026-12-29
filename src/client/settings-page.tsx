@@ -40,6 +40,7 @@ import {
   SecretRedactionCard,
   SidebarCard,
 } from './settings-sections.tsx'
+import { PolicyCards } from './settings-policy-cards.tsx'
 import { ageText, keyStatusClass, keyStatusLabel } from './settings-labels.ts'
 import { authRefForEntry } from './auth-ref.ts'
 import { setAdminToken } from './admin-token.ts'
@@ -641,6 +642,8 @@ export function OpenCodeSettingsPage(props: { t: (key: string) => string; close?
       <FallbackCard t={t} draft={draft} update={update} state={state} />
 
       <SecretRedactionCard t={t} draft={draft} update={update} />
+
+      <PolicyCards t={t} draft={draft} update={update} state={state} />
 
       <section className="oc-card">
         <h3 className="oc-card-title">{t('routing')}</h3>

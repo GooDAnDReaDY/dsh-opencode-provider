@@ -100,6 +100,9 @@ graph LR
 - **外发密钥脱敏**：`secretRedaction.mode`（默认 `off`，可选 `redact`、`block`）与 `notifyUser`。扫描 system、消息文本和 tool_result（跳过图像与文件块）：PEM 私钥、常见 token 前缀、URL 凭据、经过校验的自定义正则和精确 allowlist。`redact` 替换为 `[REDACTED:TYPE#N]`；`block` 在本地以 `LlmError` 码 `SECRET_DETECTED` 终止并仅返回规则类型。请求日志只记录 `redactedCount`/`ruleTypes`；设置页提供本地规则测试，`notifyUser` 在输入框下方显示提示。
 - **提示词缓存（Anthropic）**：Claude 模型默认 `promptCaching: auto`，`promptCachingMinChars` 默认 1024；添加最多 4 个 ephemeral `cache_control` 断点（system、tools、最近消息块），保留已有标记；从 `message_start` 与 `message_delta` 合并 `cache_read_input_tokens`/`cache_creation_input_tokens`。分析面板展示 Prompt cache 区块（命中率与预计节省）；cache read 按 0.1×、cache write 按 1.25× input 计费，除非网关提供明确费率。
 - **工具 Schema 优化**：`toolSchemaOptimization`（默认 `off`，可选 `safe`、`aggressive`）与 `toolDescriptionMaxChars`（240）。safe 移除 `$schema`/`$id`、多余空白、空 description 与冗余 title，并确定性地排序键；aggressive 另外截断描述，保留首句与 enum。校验关键字保持不变，结果使用 LRU 32 缓存，`toolSchemaSavedChars`/`toolSchemaSavedTokens` 记录到请求日志和分析摘要。
+- **预算上限**：可选的供应商级与按账户 USD `dailyUsd` / `weeklyUsd` / `sessionUsd` 限制；日/周按 UTC（周一 00:00 UTC）重置，会话按当前 DSH 会话 ID 统计，消费来自持久化请求日志，重启不丢计数。软阈值每个周期/会话只警告一次；硬上限按 `onHardCap` 执行（`block` → `BUDGET_EXCEEDED`、`rotate_account` 或 `fallback_free` 到 `fallbackModelId`）。未知价格模型按 `$0` 计入并标记 `unpricedRequests`；`/state` 与 `/analytics` 提供预算状态（`ok`/`soft`/`hard`、消费、上限、重置时间），修改上限无需重启。
+- **并发与速率整形**：可按账户设置 `maxConcurrentPerAccount` 与 `maxRpmPerAccount`，使用 FIFO 队列和 `queueTimeoutMs`（`QUEUE_TIMEOUT`）；`AbortSignal` 取消立即生效，请求无论成功、失败或取消都在 `finally` 释放槽位。首选账户繁忙且存在空闲账户时（无硬性固定限制）直接路由到空闲账户；`0` 表示完全透明。`/state` 输出每账户 `inFlight`/`queued` 及完整 `/state.shaper` 快照。
+- **Token 估算与 Context Guard**：发送前使用快速本地启发式（`system + tools + messages + images`，拉丁/西里尔/CJK 不同系数，JSON 工具 Schema、代码块与每图固定 1024 token）。`contextGuard.mode` 默认 `warn`（记录带 breakdown 的警告与请求日志字段 `estimatedInputTokens`、`contextWindow`、`contextUtilizationPct`、`contextBreakdown`，绝不阻塞），`off` 关闭，`auto_upgrade_window` 在估算利用率 ≥98% 时于发网前切换到 `largeContextModelId`。
 - **侧边栏配额卡片**：**Auto / Always / Off** 模式；`Auto` 在存在 Go 用量时显示，`Off` 停止后台轮询。
 - **多账户额度与健康监控**：每行独立展示 5 小时、每周与每月使用情况，活跃账户驱动侧边栏与配额面板。
 - **每账户预计可用时长**：按各窗口的平均消耗速度估算耗尽时间，并标记在重置前最先耗尽的窗口；API 仅提供当前百分比与重置时间，因此为近似值。
@@ -109,7 +112,7 @@ graph LR
 - **会话粘性账户**：同一会话优先使用上次成功的账户，并通过本地 `sticky.json` 跨重启保留（仅哈希后的 session id 和密钥指纹）；显式模型规则、固定账户和配额回退优先。
 - **路由追踪**：配额面板显示最近的账户/模型决策（`rule`、`sticky`、`rotation`、`quota-fallback`、`model-fallback`），不记录提示词或密钥。
 - **按账户请求统计**：请求日志记录 `ok`、`latencyMs`、`ttftMs` 和 `error`；热力图表格显示每个账户的请求数、错误数及平均延迟/TTFT。
-- **本地时间请求热力图**：星期×小时交互式热力图，排除系统心跳与重复记录，可按模型或账户过滤，仅保存 `{at, provider, model, purpose, account, reason, ok, latencyMs, ttftMs, error, attempts, requestedModel, retryReason, session, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, redactedCount, ruleTypes, toolSchemaSavedChars, toolSchemaSavedTokens}` 元数据（不适用时省略可选字段），不保存任何提示词、回复、密钥或检测到的密钥值。
+- **本地时间请求热力图**：星期×小时交互式热力图，排除系统心跳与重复记录，可按模型或账户过滤，仅保存 `{at, provider, model, purpose, account, reason, ok, latencyMs, ttftMs, error, attempts, requestedModel, retryReason, session, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, redactedCount, ruleTypes, toolSchemaSavedChars, toolSchemaSavedTokens, estimatedInputTokens, contextWindow, contextUtilizationPct, contextBreakdown}` 元数据（不适用时省略可选字段），不保存任何提示词、回复、密钥或检测到的密钥值。
 - **稳定的 `x-opencode-session` 标头**：根据 DSH 会话 ID 派生，确保重试与连续对话复用相同的网关路由键。
 - **实时模型目录**：自动从 `/v1/models` 同步，并以 `models.dev` 生成文件作为回退。
 - **代理模式**：实时 `proxyMode`（`system`、`direct` 或 `custom`）控制推理、模型目录和额度检查。`system` 跟随宿主 `HTTP_PROXY`/`HTTPS_PROXY` 环境；`direct` 忽略代理环境强制直连；`custom` 使用 `proxyUrl`（HTTP、HTTPS 或 SOCKS5）并复用 dispatcher。默认行为不变：空的 `proxyUrl` 继承宿主系统代理，`proxyUrl: ""` 并不等于直连；已有非空 `proxyUrl` 的旧配置仍按 `custom` 处理。`proxyUsername` 与凭据服务中的密码可为 HTTP 和 SOCKS5 启用 Basic 认证，密码不会返回浏览器。使用 `system` 时也可将 `opencode.ai` 加入 `NO_PROXY` 来绕过宿主代理。
@@ -166,6 +169,11 @@ dsh plugin --profile web add @goodandready/dsh-opencode-provider@<version>
     # promptCachingMinChars: 1024
     # toolSchemaOptimization: off
     # toolDescriptionMaxChars: 240
+    # budgets: { dailyUsd: 5, weeklyUsd: 25, softThresholdPct: 80, onHardCap: block, fallbackModelId: "", accounts: { "Go #2": { dailyUsd: 2 } } }
+    # maxConcurrentPerAccount: 0
+    # maxRpmPerAccount: 0
+    # queueTimeoutMs: 30000
+    # contextGuard: { mode: warn, warnThresholdPct: 85, largeContextModelId: "" }
     accounts:
       - label: Go #2
         apiKeyEnv: OPENCODE_API_KEY_2
@@ -220,6 +228,31 @@ toolDescriptionMaxChars: 240
 
 密钥脱敏在任何传输请求之前本地执行，不修改原始 DSH 消息，并跳过图像/文件块。内置规则覆盖 PEM 私钥、`sk-ant-*`/`sk-proj-*`/`sk-*`、GitHub token、AWS 密钥、Slack token 与 URL 凭据；自定义正则最多 32 条、每条 200 字符，拒绝嵌套量词、歧义重复/重叠无限量词与反向引用，单条消息扫描上限 256 KiB。Allowlist 使用精确值匹配。`redact` 按类型编号占位符（`[REDACTED:OPENAI_KEY#1]`）；`block` 不访问网络并以 `SECRET_DETECTED` 仅携带规则类型终止。静态配置中的无效规则会在设置页显示以便修正，运行时跳过；`/config` 对无效的脱敏/提示缓存/工具 Schema 值返回 400。提示词缓存仅用于 Claude 模型，已有 `cache_control` 会保留并计入四个断点上限。工具 Schema 优化使用 32 项 LRU 缓存相同输入，`off` 保持不变；Secret redaction 卡片中的本地测试按钮可预览脱敏结果而不发送任何请求。
 
+### 预算、并发整形与 Context Guard
+
+在 **设置 → OpenCode** 或 YAML 中配置：
+
+```yaml
+budgets:
+  dailyUsd: 5                    # 留空则关闭该限制
+  weeklyUsd: 25
+  sessionUsd: 2
+  softThresholdPct: 80
+  onHardCap: block               # block | fallback_free | rotate_account
+  fallbackModelId: ""
+  accounts:
+    Go #2: { dailyUsd: 2, weeklyUsd: 10 }
+maxConcurrentPerAccount: 2       # 0 表示关闭
+maxRpmPerAccount: 60             # 0 表示关闭
+queueTimeoutMs: 30000            # 0 表示关闭队列超时
+contextGuard:
+  mode: warn                     # off | warn | auto_upgrade_window
+  warnThresholdPct: 85
+  largeContextModelId: ""
+```
+
+预算在发送请求前基于持久化请求日志计算；每日按 UTC 00:00 重置，每周按周一 00:00 UTC 重置，会话按当前 DSH 会话 ID 统计。软阈值记录警告并在每个周期/会话发送一次 composer 通知；硬上限返回结构化 `BUDGET_EXCEEDED`（上限、累计消费、重置时间），或轮换账户、切换到 `fallbackModelId`。未知价格请求按 `$0` 计入并标记 `unpricedRequests`。`GET /dsh-opencode/state` 与 `/analytics` 返回 `budgets`，`/state.accounts[]` 返回实时 `inFlight`/`queued`。整形器按账户限制并发与 RPM，使用 FIFO 队列，`AbortSignal` 取消立即移除，超时返回 `QUEUE_TIMEOUT` 并允许常规 failover；单账户覆盖使用 `accounts[].maxConcurrentPerAccount`/`maxRpmPerAccount`。Context Guard 的估算仅为启发式：`warn` 永不阻塞，`auto_upgrade_window` 在估算利用率 ≥98% 时于发网前切换到 `largeContextModelId` 并将估算写入请求日志。
+
 ## 常用指令
 
 ```bash
@@ -261,6 +294,12 @@ toolDescriptionMaxChars: 240
 - 订阅请求数是 OpenCode 公布的估算值，不是强制配额；最终以网关为准。
 - “按模型用量”聚合本地 projection 缓存，并把整个会话归到最后使用的模型；记录了会话与 token 用量的回退请求会归属到实际服务的模型，否则仍为近似值。不会读取提示词或标题。
 - `opencode-direct` (Console) 路由没有按模型限额；主要目标是 Go。
+
+## 可视化验证
+
+![OpenCode：预算、整形器、Context Guard 与配额面板](media/visual-verification.png)
+
+0.5.60 候选版本在 DSH Web 测试 profile（浅色主题）中的可视化验证：包含单账户预算的 Budgets 卡片、Concurrency and rate shaper、Token estimator 与 Context Guard 设置，以及配额卡片/配额面板中的预算进度行。
 
 ## 许可证
 

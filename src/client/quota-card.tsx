@@ -2,7 +2,7 @@ import { bestEffort } from '../best-effort.js'
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 
-import { fetchAnalytics, fetchState, refreshState, type AccountRow, type AnalyticsReport, type HostState, type UsageWindow } from './api.ts'
+import { fetchAnalytics, fetchState, refreshState, type AccountRow, type AnalyticsReport, type BudgetPeriodStatus, type HostState, type UsageWindow } from './api.ts'
 import { CONFIG_CHANGED_EVENT } from './events.ts'
 import { RequestHeatmapView } from './heatmap.tsx'
 import { UsageAnalyticsView } from './usage-analytics.tsx'
@@ -112,7 +112,46 @@ function routingLabel(reason: string, t: (key: string) => string): string {
   if (reason === 'promoted') return t('routingPromoted')
   if (reason === 'rotation') return t('routingRotation')
   if (reason === 'quota-fallback') return t('routingFallback')
+  if (reason === 'context-guard') return t('routingContextGuard')
+  if (reason === 'budget-fallback') return t('routingBudgetFallback')
   return t('routingDefault')
+}
+
+function budgetStatusLabel(status: string, t: (key: string) => string): string {
+  if (status === 'hard') return t('budgetStatusHard')
+  if (status === 'soft') return t('budgetStatusSoft')
+  return t('budgetStatusOk')
+}
+
+function budgetItems(budget: { overall: { daily?: BudgetPeriodStatus; weekly?: BudgetPeriodStatus; session?: BudgetPeriodStatus } } | undefined, t: (key: string) => string): Array<{ key: string; label: string; row: BudgetPeriodStatus }> {
+  return [
+    { key: 'daily', label: t('budgetPeriodDaily'), row: budget?.overall.daily },
+    { key: 'weekly', label: t('budgetPeriodWeekly'), row: budget?.overall.weekly },
+    { key: 'session', label: t('budgetPeriodSession'), row: budget?.overall.session },
+  ].filter((entry): entry is { key: string; label: string; row: BudgetPeriodStatus } => entry.row !== undefined)
+}
+
+function BudgetProgressRows(props: { t: (key: string) => string; rows: Array<{ key: string; label: string; row: BudgetPeriodStatus }> }): ReactNode {
+  const { t, rows } = props
+  return rows.map(({ key, label, row }) => {
+    const used = Math.max(0, Math.min(100, row.utilizationPct))
+    return (
+      <span className="oc-footRow" key={`budget-${key}`}>
+        <span className="oc-footHead">
+          <span className="oc-footLabel">{label}</span>
+          <span className="oc-footAmount">
+            ${row.spendUsd.toFixed(2)} / ${row.limitUsd.toFixed(2)} · {Math.round(used)}% · {budgetStatusLabel(row.status, t)}
+          </span>
+        </span>
+        <span className="oc-footBar">
+          <span
+            className={fillClass(used)}
+            style={{ width: `${used === 0 ? 0 : Math.max(2, used)}%` }}
+          />
+        </span>
+      </span>
+    )
+  })
 }
 
 function fillClass(value: number): string {
@@ -182,20 +221,27 @@ export function QuotaCard(props: {
     { key: 'weekly', label: t('weeklyWindow'), window: windows?.weekly },
     { key: 'monthly', label: t('monthlyWindow'), window: windows?.monthly },
   ].filter((row): row is { key: string; label: string; window: UsageWindow } => row.window !== undefined)
-  const worst = rows.reduce((value, row) => Math.max(value, percent(row.window)), 0)
+  const budgets = budgetItems(state.budgets, t)
+  const worst = Math.max(
+    rows.reduce((value, row) => Math.max(value, percent(row.window)), 0),
+    budgets.reduce((value, entry) => Math.max(value, Math.min(100, entry.row.utilizationPct)), 0),
+  )
   const severity = quotaSeverity(worst)
   const warn = severity === 'critical'
   const caution = severity === 'warn'
   const name = accountLabel === undefined || accountLabel === 'default'
     ? t('quotaCardName')
     : `${t('quotaCardName')} · ${accountLabel}`
-  const detail = rows.map((row) => {
-    const reset = resetIn(row.window.resetsAt, t)
-    const status = row.window.status === undefined || row.window.status === 'ok'
-      ? ''
-      : ` · ${row.window.status}`
-    return `${row.label}: ${remaining(row.window)}% ${t('remaining')}${reset === '' ? '' : ` · ${reset}`}${status}`
-  }).join(' · ')
+  const detail = [
+    ...rows.map((row) => {
+      const reset = resetIn(row.window.resetsAt, t)
+      const status = row.window.status === undefined || row.window.status === 'ok'
+        ? ''
+        : ` · ${row.window.status}`
+      return `${row.label}: ${remaining(row.window)}% ${t('remaining')}${reset === '' ? '' : ` · ${reset}`}${status}`
+    }),
+    ...budgets.map((entry) => `${entry.label}: $${entry.row.spendUsd.toFixed(2)}/$${entry.row.limitUsd.toFixed(2)} (${Math.round(entry.row.utilizationPct)}%)`),
+  ].join(' · ')
   const title = `${name} — ${detail === '' ? (state.usage?.error ?? t('noUsage')) : detail}`
   const open = (): void => {
     broadcastPanel(true)
@@ -232,36 +278,41 @@ export function QuotaCard(props: {
         <MiniRing percent={worst} warn={warn} size={16} />
         <span className="oc-footName">{name}</span>
         <span className={`oc-footPct${warn ? ' oc-footPctBad' : caution ? ' oc-footPctWarn' : ''}`}>
-          {rows.length === 0 ? '—' : `${Math.round(worst)}%`}
+          {rows.length === 0 && budgets.length === 0 ? '—' : `${Math.round(worst)}%`}
         </span>
       </span>
-      {rows.length === 0
+      {rows.length === 0 && budgets.length === 0
         ? <span className="oc-footMessage">{state.usage?.error ?? t('noUsage')}</span>
-        : rows.map((row) => {
-          const used = percent(row.window)
-          const reset = resetIn(row.window.resetsAt, t)
-          const status = row.window.status === undefined || row.window.status === 'ok'
-            ? ''
-            : row.window.status
-          return (
-            <span className="oc-footRow" key={row.key}>
-              <span className="oc-footHead">
-                <span className="oc-footLabel">{row.label}</span>
-                <span className="oc-footAmount">
-                  {remaining(row.window)}% {t('remaining')}
-                  {reset === '' ? '' : ` · ${reset}`}
-                  {status === '' ? '' : ` · ${status}`}
+        : (
+          <>
+            {rows.map((row) => {
+              const used = percent(row.window)
+              const reset = resetIn(row.window.resetsAt, t)
+              const status = row.window.status === undefined || row.window.status === 'ok'
+                ? ''
+                : row.window.status
+              return (
+                <span className="oc-footRow" key={row.key}>
+                  <span className="oc-footHead">
+                    <span className="oc-footLabel">{row.label}</span>
+                    <span className="oc-footAmount">
+                      {remaining(row.window)}% {t('remaining')}
+                      {reset === '' ? '' : ` · ${reset}`}
+                      {status === '' ? '' : ` · ${status}`}
+                    </span>
+                  </span>
+                  <span className="oc-footBar">
+                    <span
+                      className={fillClass(used)}
+                      style={{ width: `${used === 0 ? 0 : Math.max(2, used)}%` }}
+                    />
+                  </span>
                 </span>
-              </span>
-              <span className="oc-footBar">
-                <span
-                  className={fillClass(used)}
-                  style={{ width: `${used === 0 ? 0 : Math.max(2, used)}%` }}
-                />
-              </span>
-            </span>
-          )
-        })}
+              )
+            })}
+            <BudgetProgressRows t={t} rows={budgets} />
+          </>
+        )}
     </button>
   )
 }
@@ -366,6 +417,19 @@ export function QuotaPanel(props: { t: (key: string) => string; close?: () => vo
         </div>
         <UsageBars usage={state?.usage ?? null} t={t} />
       </section>
+
+      {(() => {
+        const status = analytics?.budgets ?? state?.budgets
+        if (status === undefined) return null
+        const items = budgetItems(status, t)
+        if (items.length === 0) return null
+        return (
+          <section className="oc-card">
+            <h3 className="oc-card-title">{t('budgetStatusTitle')}</h3>
+            <BudgetProgressRows t={t} rows={items} />
+          </section>
+        )
+      })()}
 
       {state === null || state.accounts.length < 2 ? null : (
         <section className="oc-card">

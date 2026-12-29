@@ -26,7 +26,18 @@ interface RedactionNoticeData {
   readonly at: number
 }
 
-type Notice = SwitchNoticeData | RedactionNoticeData
+interface BudgetNoticeData {
+  readonly kind: 'budget'
+  readonly period: 'daily' | 'weekly' | 'session'
+  readonly scope: 'overall' | 'account'
+  readonly account?: string
+  readonly limitUsd: number
+  readonly spendUsd: number
+  readonly utilizationPct: number
+  readonly at: number
+}
+
+type Notice = SwitchNoticeData | RedactionNoticeData | BudgetNoticeData
 
 /** Ambient notice under the composer when this conversation switched accounts. */
 export function SwitchNotice({ sessionId, t }: SwitchNoticeProps): ReactNode {
@@ -47,7 +58,7 @@ export function SwitchNotice({ sessionId, t }: SwitchNoticeProps): ReactNode {
 
     const poll = (): void => {
       void fetchNotices()
-        .then(({ events, enabled, redactions }) => {
+        .then(({ events, enabled, redactions, budgetWarnings }) => {
           if (!alive) return
           if (enabled === false) {
             setNotice(null)
@@ -69,7 +80,26 @@ export function SwitchNotice({ sessionId, t }: SwitchNoticeProps): ReactNode {
           const redaction = (redactions ?? [])
             .filter((entry) => entry.session === String(sessionId) && entry.at > seenAt.current && entry.count > 0)
             .sort((left, right) => right.at - left.at)[0]
-          if (redaction !== undefined && (event === undefined || redaction.at >= event.at)) {
+          const budget = (budgetWarnings ?? [])
+            .filter((entry) => entry.session === String(sessionId) && entry.at > seenAt.current)
+            .sort((left, right) => right.at - left.at)[0]
+          const latest = Math.max(redaction?.at ?? -1, event?.at ?? -1, budget?.at ?? -1)
+          if (latest < 0) return
+          if (budget !== undefined && budget.at === latest) {
+            seenAt.current = budget.at
+            setNotice({
+              kind: 'budget',
+              period: budget.period,
+              scope: budget.scope,
+              ...(budget.account === undefined ? {} : { account: budget.account }),
+              limitUsd: budget.limitUsd,
+              spendUsd: budget.spendUsd,
+              utilizationPct: budget.utilizationPct,
+              at: budget.at,
+            })
+            return
+          }
+          if (redaction !== undefined && redaction.at === latest) {
             seenAt.current = redaction.at
             setNotice({
               kind: 'redaction',
@@ -79,7 +109,7 @@ export function SwitchNotice({ sessionId, t }: SwitchNoticeProps): ReactNode {
             })
             return
           }
-          if (event === undefined) return
+          if (event === undefined || event.at !== latest) return
           seenAt.current = event.at
           setNotice({
             kind: 'switch',
@@ -120,12 +150,38 @@ export function SwitchNotice({ sessionId, t }: SwitchNoticeProps): ReactNode {
       </div>
     )
   }
+  if (notice.kind === 'budget') {
+    const period = notice.period === 'daily'
+      ? t('budgetPeriodDaily')
+      : notice.period === 'weekly'
+        ? t('budgetPeriodWeekly')
+        : t('budgetPeriodSession')
+    const key = notice.scope === 'account' && notice.account !== undefined
+      ? 'budgetWarningAccountNotice'
+      : 'budgetWarningNotice'
+    return (
+      <div className="oc-switch-notice" role="status">
+        {t(key)
+          .replace('{account}', notice.account ?? '')
+          .replace('{period}', period)
+          .replace('{pct}', String(Math.round(notice.utilizationPct)))
+          .replace('{spend}', notice.spendUsd.toFixed(2))
+          .replace('{limit}', notice.limitUsd.toFixed(2))}
+      </div>
+    )
+  }
   const modelChanged = notice.reason === 'model-fallback'
+    || notice.reason === 'context-guard'
+    || notice.reason === 'budget-fallback'
     || (notice.requestedModel !== undefined && notice.requestedModel !== notice.model)
   if (modelChanged) {
-    const reason = notice.reason === 'model-fallback' || notice.reason === 'quota-fallback'
-      ? t('routingModelFallback')
-      : t('routingRotation')
+    const reason = notice.reason === 'context-guard'
+      ? t('routingContextGuard')
+      : notice.reason === 'budget-fallback'
+        ? t('routingBudgetFallback')
+        : notice.reason === 'model-fallback' || notice.reason === 'quota-fallback'
+          ? t('routingModelFallback')
+          : t('routingRotation')
     return (
       <div className="oc-switch-notice" role="status">
         {t('modelSwitchNotice')

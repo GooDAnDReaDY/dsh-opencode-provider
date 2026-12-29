@@ -1,7 +1,12 @@
 import {
   isSafeMapKey,
   MAX_ACCOUNTS,
+  type AccountBudgetConfig,
+  type BudgetsConfig,
+  type ContextGuardConfig,
   type FallbackTrigger,
+  type ResolvedBudgets,
+  type ResolvedContextGuard,
   type ResolvedSecretRedaction,
   type SecretRedactionMode,
   type TransportId,
@@ -45,9 +50,19 @@ export function cleanFallbackOn(value: unknown): FallbackTrigger[] {
   return out
 }
 
-export function cleanAccounts(value: unknown): Array<{ label: string; apiKeyEnv: string }> {
+export function cleanAccounts(value: unknown): Array<{
+  label: string
+  apiKeyEnv: string
+  maxConcurrentPerAccount?: number
+  maxRpmPerAccount?: number
+}> {
   if (!Array.isArray(value)) return []
-  const out: Array<{ label: string; apiKeyEnv: string }> = []
+  const out: Array<{
+    label: string
+    apiKeyEnv: string
+    maxConcurrentPerAccount?: number
+    maxRpmPerAccount?: number
+  }> = []
   for (const entry of value) {
     if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue
     const record = entry as Record<string, unknown>
@@ -55,7 +70,127 @@ export function cleanAccounts(value: unknown): Array<{ label: string; apiKeyEnv:
     const apiKeyEnv = typeof record.apiKeyEnv === 'string' ? record.apiKeyEnv.trim() : ''
     if (label === '' && apiKeyEnv === '') continue
     if (out.length >= MAX_ACCOUNTS) break
-    out.push({ label: label === '' ? `account-${out.length + 2}` : label, apiKeyEnv })
+    const maxConcurrent = optionalNonNegativeInt(record.maxConcurrentPerAccount, 0, 1000)
+    const maxRpm = optionalNonNegativeInt(record.maxRpmPerAccount, 0, 100_000)
+    out.push({
+      label: label === '' ? `account-${out.length + 2}` : label,
+      apiKeyEnv,
+      ...(maxConcurrent === undefined ? {} : { maxConcurrentPerAccount: maxConcurrent }),
+      ...(maxRpm === undefined ? {} : { maxRpmPerAccount: maxRpm }),
+    })
+  }
+  return out
+}
+
+function optionalNonNegativeInt(value: unknown, min: number, max: number): number | undefined {
+  if (value === null || value === undefined || value === '') return undefined
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new TypeError('expected a non-negative integer')
+  }
+  const rounded = Math.trunc(value)
+  if (rounded < min || rounded > max) throw new TypeError('value is out of range')
+  return rounded
+}
+
+function optionalUsdValue(value: unknown, field: string): number | undefined {
+  if (value === null || value === undefined || value === '') return undefined
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1_000_000_000) {
+    throw new TypeError(`${field} must be a non-negative number`)
+  }
+  return value === 0 ? undefined : Math.round(value * 1_000_000) / 1_000_000
+}
+
+function cleanAccountBudgets(value: unknown): Record<string, AccountBudgetConfig> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError('budgets.accounts must be an object')
+  }
+  const out: Record<string, AccountBudgetConfig> = {}
+  for (const [key, entry] of Object.entries(value)) {
+    const account = key.trim()
+    if (!isSafeMapKey(account) || account === '') throw new TypeError('invalid budget account name')
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      throw new TypeError('account budget must be an object')
+    }
+    const raw = entry as Record<string, unknown>
+    const dailyUsd = optionalUsdValue(raw.dailyUsd, 'budgets.accounts.dailyUsd')
+    const weeklyUsd = optionalUsdValue(raw.weeklyUsd, 'budgets.accounts.weeklyUsd')
+    if (dailyUsd === undefined && weeklyUsd === undefined) continue
+    out[account] = {
+      ...(dailyUsd === undefined ? {} : { dailyUsd }),
+      ...(weeklyUsd === undefined ? {} : { weeklyUsd }),
+    }
+  }
+  return out
+}
+
+export function cleanBudgets(value: unknown, current: ResolvedBudgets): BudgetsConfig {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError('budgets must be an object')
+  }
+  const raw = value as Record<string, unknown>
+  const out: BudgetsConfig = {
+    ...(current.dailyUsd === undefined ? {} : { dailyUsd: current.dailyUsd }),
+    ...(current.weeklyUsd === undefined ? {} : { weeklyUsd: current.weeklyUsd }),
+    ...(current.sessionUsd === undefined ? {} : { sessionUsd: current.sessionUsd }),
+    softThresholdPct: current.softThresholdPct,
+    onHardCap: current.onHardCap,
+    fallbackModelId: current.fallbackModelId,
+    accounts: { ...current.accounts },
+  }
+  for (const field of ['dailyUsd', 'weeklyUsd', 'sessionUsd'] as const) {
+    if (!(field in raw)) continue
+    const parsed = optionalUsdValue(raw[field], `budgets.${field}`)
+    if (parsed === undefined) delete out[field]
+    else out[field] = parsed
+  }
+  if ('softThresholdPct' in raw) {
+    if (raw.softThresholdPct === null || raw.softThresholdPct === undefined) delete out.softThresholdPct
+    else {
+      const threshold = optionalNonNegativeInt(raw.softThresholdPct, 0, 100)
+      if (threshold === undefined) delete out.softThresholdPct
+      else out.softThresholdPct = threshold
+    }
+  }
+  if ('onHardCap' in raw) {
+    if (raw.onHardCap === null || raw.onHardCap === undefined) delete out.onHardCap
+    else if (raw.onHardCap === 'block' || raw.onHardCap === 'fallback_free' || raw.onHardCap === 'rotate_account') {
+      out.onHardCap = raw.onHardCap
+    } else throw new TypeError('budgets.onHardCap is invalid')
+  }
+  if ('fallbackModelId' in raw) {
+    if (raw.fallbackModelId === null || raw.fallbackModelId === undefined) out.fallbackModelId = ''
+    else if (typeof raw.fallbackModelId === 'string') out.fallbackModelId = raw.fallbackModelId.trim()
+    else throw new TypeError('budgets.fallbackModelId must be a string')
+  }
+  if ('accounts' in raw) {
+    out.accounts = raw.accounts === null || raw.accounts === undefined ? {} : cleanAccountBudgets(raw.accounts)
+  }
+  return out
+}
+
+export function cleanContextGuard(value: unknown, current: ResolvedContextGuard): ContextGuardConfig {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError('contextGuard must be an object')
+  }
+  const raw = value as Record<string, unknown>
+  const out: ContextGuardConfig = { ...current }
+  if ('mode' in raw) {
+    if (raw.mode === null || raw.mode === undefined) delete out.mode
+    else if (raw.mode === 'off' || raw.mode === 'warn' || raw.mode === 'auto_upgrade_window') out.mode = raw.mode
+    else throw new TypeError('contextGuard.mode is invalid')
+  }
+  if ('warnThresholdPct' in raw) {
+    if (raw.warnThresholdPct === null || raw.warnThresholdPct === undefined) delete out.warnThresholdPct
+    else {
+      const threshold = optionalNonNegativeInt(raw.warnThresholdPct, 0, 100)
+      if (threshold === undefined) delete out.warnThresholdPct
+      else out.warnThresholdPct = threshold
+    }
+  }
+  if ('largeContextModelId' in raw) {
+    if (raw.largeContextModelId === null || raw.largeContextModelId === undefined) out.largeContextModelId = ''
+    else if (typeof raw.largeContextModelId === 'string') out.largeContextModelId = raw.largeContextModelId.trim()
+    else throw new TypeError('contextGuard.largeContextModelId must be a string')
   }
   return out
 }
