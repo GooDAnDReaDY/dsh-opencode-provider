@@ -2,6 +2,7 @@ export interface PriceRates {
   readonly input: number
   readonly output: number
   readonly cacheRead: number
+  readonly cacheWrite?: number
 }
 
 export interface PriceTier {
@@ -36,6 +37,7 @@ export interface TokenCounts {
   readonly input: number
   readonly output: number
   readonly cacheRead: number
+  readonly cacheWrite?: number
 }
 
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat']
@@ -138,7 +140,7 @@ function matches(condition: PriceCondition, at: number, context: number): boolea
 }
 
 export function billingContext(tokens: TokenCounts): number {
-  return tokens.input + tokens.cacheRead
+  return tokens.input + tokens.cacheRead + (tokens.cacheWrite ?? 0)
 }
 
 /** Estimate USD from gateway cost metadata, including context tiers and UTC multipliers. */
@@ -153,7 +155,13 @@ export function priceUsage(pricing: Pricing, tokens: TokenCounts, at: number): n
     (value, entry) => matches(entry.when, at, context) ? value * entry.factor : value,
     1,
   )
-  return (tokens.input * rates.input + tokens.output * rates.output + tokens.cacheRead * rates.cacheRead) / 1_000_000 * factor
+  const cacheWriteRate = rates.cacheWrite ?? rates.input * 1.25
+  return (
+    tokens.input * rates.input
+    + tokens.output * rates.output
+    + tokens.cacheRead * rates.cacheRead
+    + (tokens.cacheWrite ?? 0) * cacheWriteRate
+  ) / 1_000_000 * factor
 }
 
 interface Override {
@@ -161,6 +169,7 @@ interface Override {
   readonly gt: boolean
   readonly input?: number
   readonly cacheRead?: number
+  readonly cacheWrite?: number
   readonly output?: number
 }
 
@@ -175,12 +184,14 @@ function overridesOf(raw: unknown, field: 'input' | 'output'): Override[] {
     const price = rate(value?.price)
     const cache = record(value?.cache)
     const cacheRead = field === 'input' ? rate(cache?.read) : undefined
-    if (at === undefined || (price === undefined && cacheRead === undefined)) continue
+    const cacheWrite = field === 'input' ? rate(cache?.write) : undefined
+    if (at === undefined || (price === undefined && cacheRead === undefined && cacheWrite === undefined)) continue
     out.push({
       at,
       gt: rate(context?.gt) !== undefined,
       ...(price === undefined ? {} : { [field]: price }),
       ...(cacheRead === undefined ? {} : { cacheRead }),
+      ...(cacheWrite === undefined ? {} : { cacheWrite }),
     })
   }
   return out.sort((left, right) => left.at - right.at)
@@ -196,10 +207,12 @@ export function parseGatewayPricing(raw: unknown): Pricing | undefined {
   const baseInput = rate(input?.price)
   const baseOutput = rate(output?.price)
   if (baseInput === undefined || baseOutput === undefined) return undefined
+  const baseCacheRead = rate(cache?.read) ?? baseInput * 0.1
   const base: PriceRates = {
     input: baseInput,
     output: baseOutput,
-    cacheRead: rate(cache?.read) ?? 0,
+    cacheRead: baseCacheRead,
+    cacheWrite: rate(cache?.write) ?? baseInput * 1.25,
   }
   const inputOverrides = overridesOf(input?.overrides, 'input')
   const outputOverrides = overridesOf(output?.overrides, 'output')
@@ -211,13 +224,15 @@ export function parseGatewayPricing(raw: unknown): Pricing | undefined {
   for (const at of thresholds) {
     const inputOverride = inputOverrides.filter((entry) => entry.at <= at).at(-1)
     const outputOverride = outputOverrides.filter((entry) => entry.at <= at).at(-1)
+    const tierInput = inputOverride?.input ?? base.input
     tiers.push({
       at,
       gt: inputOverride?.gt ?? outputOverride?.gt ?? false,
       rates: {
-        input: inputOverride?.input ?? base.input,
+        input: tierInput,
         output: outputOverride?.output ?? base.output,
         cacheRead: inputOverride?.cacheRead ?? base.cacheRead,
+        cacheWrite: inputOverride?.cacheWrite ?? tierInput * 1.25,
       },
     })
   }

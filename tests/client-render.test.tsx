@@ -10,7 +10,8 @@ import { OpenCodeSettingsPage } from '../src/client/settings-page.tsx'
 import { UsageAnalyticsView } from '../src/client/usage-analytics.tsx'
 import type { HostState } from '../src/client/api.ts'
 import type { Draft } from '../src/client/settings-draft.ts'
-import { FallbackCard } from '../src/client/settings-sections.tsx'
+import { FallbackCard, SecretRedactionCard } from '../src/client/settings-sections.tsx'
+import { CSS } from '../src/client/styles.ts'
 import { dictionaries } from '../src/client/locales.ts'
 import { GO_PROVIDER } from '../src/provider-ids.ts'
 
@@ -33,6 +34,8 @@ function analytics(): AnalyticsReport {
       outputTokens: 50,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
+      cacheHitRate: null,
+      estimatedSavingsUsd: 0,
       cost: 0,
       priced: false,
       partial: false,
@@ -51,6 +54,10 @@ function analytics(): AnalyticsReport {
       reasoningTokens: null,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
+      cacheHitRate: null,
+      estimatedSavingsUsd: 0,
+      toolSchemaSavedChars: 0,
+      toolSchemaSavedTokens: 0,
       cost: 0,
       priced: false,
       partial: false,
@@ -95,6 +102,7 @@ test('renders analytics and heatmap client components', () => {
   assert.match(usage, /usageAnalytics/)
   assert.match(usage, /model-a/)
   assert.match(usage, /requests/)
+  assert.match(usage, /promptCache/)
 
   const heat = renderToStaticMarkup(<RequestHeatmapView heatmap={heatmap()} t={t} />)
   assert.match(heat, /accountLabel/)
@@ -150,4 +158,46 @@ test('renders fallback card labels and validation errors in EN and ZH', () => {
   )
   assert.match(zh, /模型回退链/)
   assert.match(zh, /启用跨模型回退/)
+})
+
+test('renders secret redaction card labels and pattern validation in EN and ZH', () => {
+  const draft = {
+    secretRedactionMode: 'redact',
+    secretRedactionNotifyUser: true,
+    secretRedactionCustomPatterns: 'tok_[A-Z]{3}\\d{2}',
+    secretRedactionAllowlist: 'keep-me',
+  } as unknown as Draft
+  const en = renderToStaticMarkup(
+    <SecretRedactionCard t={tEn} draft={draft} update={() => {}} />,
+  )
+  assert.match(en, /Outbound secret redaction/)
+  assert.match(en, /Redact \(mask secrets\)/)
+  assert.match(en, /Test redaction/)
+  assert.match(en, /tok_\[A-Z\]\{3\}\\d\{2\}/)
+
+  const invalid = { ...draft, secretRedactionCustomPatterns: '(a+)+' } as unknown as Draft
+  const error = renderToStaticMarkup(
+    <SecretRedactionCard t={tEn} draft={invalid} update={() => {}} />,
+  )
+  assert.match(error, /Nested quantifiers are rejected to prevent ReDoS\./)
+
+  const ambiguous = { ...draft, secretRedactionCustomPatterns: '(a|aa)+$' } as unknown as Draft
+  const ambiguousError = renderToStaticMarkup(
+    <SecretRedactionCard t={tEn} draft={ambiguous} update={() => {}} />,
+  )
+  assert.match(ambiguousError, /Ambiguous repetition is rejected to prevent ReDoS\./)
+
+  const zh = renderToStaticMarkup(
+    <SecretRedactionCard t={tZh} draft={draft} update={() => {}} />,
+  )
+  assert.match(zh, /外发密钥脱敏/)
+  assert.match(zh, /测试脱敏/)
+})
+
+test('styles the secret redaction preview with theme tokens', () => {
+  assert.match(CSS, /\.oc-pre\s*\{/)
+  assert.match(CSS, /white-space:\s*pre-wrap/)
+  assert.match(CSS, /overflow-wrap:\s*anywhere/)
+  assert.match(CSS, /var\(--oc-fill-soft\)/)
+  assert.match(CSS, /textarea\.oc-input/)
 })

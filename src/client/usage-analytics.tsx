@@ -181,6 +181,23 @@ export function UsageAnalyticsView(props: {
         />
       </div>
 
+      <div className="oc-analytics-head">
+        <h4 className="oc-card-title">{t('promptCache')}</h4>
+      </div>
+      <div className="oc-kpi-grid">
+        <Kpi
+          label={t('cacheHitRate')}
+          value={summary.cacheHitRate === null ? '—' : `${Math.round(summary.cacheHitRate * 100)}%`}
+          title={t('cacheHitRateHint')}
+        />
+        <Kpi
+          label={t('cacheSavings')}
+          value={`$${summary.estimatedSavingsUsd.toFixed(2)}`}
+          title={t('cacheSavingsHint')}
+        />
+      </div>
+      <p className="oc-hint">{t('promptCacheHint')}</p>
+
       {analytics.partial === true ? <p className="oc-hint">{t('analyticsPartial')}</p> : null}
       <p className="oc-hint">{t('analyticsHint')}</p>
       {tab === 'models' ? modelRows(analytics, t) : null}

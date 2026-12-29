@@ -1,4 +1,16 @@
-import { isSafeMapKey, MAX_ACCOUNTS, type FallbackTrigger, type TransportId } from './config.ts'
+import {
+  isSafeMapKey,
+  MAX_ACCOUNTS,
+  type FallbackTrigger,
+  type ResolvedSecretRedaction,
+  type SecretRedactionMode,
+  type TransportId,
+} from './config.ts'
+import {
+  MAX_ALLOWLIST_ENTRIES,
+  MAX_ALLOWLIST_LENGTH,
+  MAX_CUSTOM_PATTERNS,
+} from './secret-redactor.ts'
 
 const TRANSPORTS = new Set<TransportId>(['openai-chat', 'openai-responses', 'anthropic', 'google'])
 const FALLBACK_TRIGGERS = new Set<FallbackTrigger>(['rate_limit', 'quota', 'server_error', 'timeout'])
@@ -52,6 +64,36 @@ export function cleanStringArray(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((entry): entry is string => typeof entry === 'string' && entry !== '')
     : []
+}
+
+export function cleanSecretRedaction(
+  value: unknown,
+  current: ResolvedSecretRedaction,
+): ResolvedSecretRedaction {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return current
+  const raw = value as Record<string, unknown>
+  const mode: SecretRedactionMode = raw.mode === 'redact' || raw.mode === 'block'
+    ? raw.mode
+    : raw.mode === undefined ? current.mode : 'off'
+  const notifyUser = typeof raw.notifyUser === 'boolean' ? raw.notifyUser : current.notifyUser
+  const patternsRaw = 'customPatterns' in raw ? raw.customPatterns : current.customPatterns
+  const allowlistRaw = 'allowlist' in raw ? raw.allowlist : current.allowlist
+  const customPatterns = Array.isArray(patternsRaw)
+    ? [...new Set(patternsRaw
+      .filter((entry): entry is string => typeof entry === 'string')
+      .map((entry) => entry.trim())
+      .filter((entry) => entry !== ''))]
+      .slice(0, MAX_CUSTOM_PATTERNS + 1)
+    : []
+  const allowlist = Array.isArray(allowlistRaw)
+    ? [...new Set(allowlistRaw
+      .filter((entry): entry is string => typeof entry === 'string')
+      .map((entry) => entry.trim())
+      .filter((entry) => entry !== '')
+      .map((entry) => entry.slice(0, MAX_ALLOWLIST_LENGTH)))]
+      .slice(0, MAX_ALLOWLIST_ENTRIES)
+    : []
+  return { mode, notifyUser, customPatterns, allowlist }
 }
 
 export function cleanModelAccountRules(value: unknown): Array<{ pattern: string; account: string }> {

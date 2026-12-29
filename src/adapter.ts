@@ -40,6 +40,8 @@ import { fallbackTriggerAllows, resolveFallbackSequence } from './fallback-chain
 import { openCodeSessionId } from './session-id.ts'
 import { FirstOutputGate, midStreamRetryReason, type MidStreamRetryReason } from './stream-recovery.ts'
 import { limitToolsResult } from './tools.ts'
+import { optimizeToolSchemas } from './tool-schema.ts'
+import { redactRequest } from './secret-redactor.ts'
 import { buildAnthropicBody, parseAnthropicStream } from './transports/anthropic.ts'
 import { buildGoogleBody, parseGoogleStream } from './transports/google.ts'
 import { parseChatStream } from './transports/openai-chat.ts'
@@ -62,6 +64,13 @@ export interface RoutingTraceEntry {
   readonly fallback: boolean
   readonly ok: boolean
   readonly error?: string
+}
+
+export interface RedactionNotice {
+  readonly at: number
+  readonly session?: string
+  readonly count: number
+  readonly ruleTypes: readonly string[]
 }
 
 export interface OpenCodeAdapterDeps {
@@ -94,6 +103,7 @@ export class OpenCodeAdapter extends LlmAdapter {
   private readonly cooldowns: CooldownStore
   private readonly sticky: StickyStore
   private readonly routing: RoutingTraceEntry[] = []
+  private readonly redactions: RedactionNotice[] = []
   private warnedTools = false
 
   constructor(private readonly deps: OpenCodeAdapterDeps) {
@@ -152,6 +162,27 @@ export class OpenCodeAdapter extends LlmAdapter {
     return [...this.routing]
   }
 
+  /** Recent outbound redactions, newest first; rule types and counts only. */
+  redactionTrace(): readonly RedactionNotice[] {
+    return [...this.redactions]
+  }
+
+  private recordRedaction(
+    session: string,
+    count: number,
+    ruleTypes: readonly string[],
+    notifyUser: boolean,
+  ): void {
+    if (!notifyUser || count <= 0) return
+    this.redactions.unshift({
+      at: Date.now(),
+      ...(session === '' ? {} : { session }),
+      count,
+      ruleTypes: [...ruleTypes],
+    })
+    if (this.redactions.length > 20) this.redactions.length = 20
+  }
+
   override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
     const config = this.deps.config()
     if (isGoProvider(provider) ? !config.goEnabled : !config.consoleEnabled) {
@@ -197,6 +228,32 @@ export class OpenCodeAdapter extends LlmAdapter {
     const requestedModel = options.model
     const sessionId = openCodeSessionId(options)
     const traceSession = options.sessionId === undefined ? '' : String(options.sessionId)
+    const redaction = redactRequest(options, config.secretRedaction)
+    if (redaction.blocked) {
+      record(options.provider, requestedModel, options.purpose, 'default', 'default', {
+        at: runStartedAt,
+        ok: false,
+        latencyMs: 0,
+        error: 'SECRET_DETECTED',
+        redactedCount: redaction.redactedCount,
+        ruleTypes: [...redaction.ruleTypes],
+        ...(traceSession === '' ? {} : { session: traceSession }),
+      })
+      throw new LlmError(
+        `OpenCode request blocked: detected secret (${redaction.ruleTypes.join(', ') || 'SECRET'})`,
+        'SECRET_DETECTED',
+      )
+    }
+    options = redaction.options
+    const redactionFields: Partial<RequestOutcome> = redaction.redactedCount > 0
+      ? { redactedCount: redaction.redactedCount, ruleTypes: [...redaction.ruleTypes] }
+      : {}
+    this.recordRedaction(
+      traceSession,
+      redaction.redactedCount,
+      redaction.ruleTypes,
+      config.secretRedaction.notifyUser,
+    )
     const rawKeys = orderKeysForModel(
       this.deps.resolveKeys !== undefined
         ? await this.deps.resolveKeys(options.provider)
@@ -270,6 +327,7 @@ export class OpenCodeAdapter extends LlmAdapter {
         options.signal?.removeEventListener('abort', onAbort)
       }
     }
+    let toolSavings: Partial<RequestOutcome> = {}
     if (options.tools !== undefined) {
       const toolLimit = config.maxTools
       const result = limitToolsResult(options.tools, toolLimit)
@@ -285,7 +343,18 @@ export class OpenCodeAdapter extends LlmAdapter {
           + `Core tools (file, shell, ops_*) prioritized. Configure maxTools to adjust.`,
         )
       }
-      bodyOptions = { ...bodyOptions, tools: limited }
+      const optimized = optimizeToolSchemas(
+        limited,
+        config.toolSchemaOptimization,
+        config.toolDescriptionMaxChars,
+      )
+      if (optimized.savedChars > 0) {
+        toolSavings = {
+          toolSchemaSavedChars: optimized.savedChars,
+          toolSchemaSavedTokens: optimized.savedTokensEstimate,
+        }
+      }
+      bodyOptions = { ...bodyOptions, tools: optimized.tools }
     }
 
     const sequence = fallback
@@ -387,6 +456,8 @@ export class OpenCodeAdapter extends LlmAdapter {
             ...(targetModel === requestedModel ? {} : { requestedModel }),
             ...(retryReason === undefined ? {} : { retryReason }),
             ...(traceSession === '' ? {} : { session: traceSession }),
+            ...redactionFields,
+            ...toolSavings,
             ...(attemptUsage === undefined
               ? {}
               : {
@@ -516,6 +587,9 @@ export class OpenCodeAdapter extends LlmAdapter {
       record(options.provider, lastModel, options.purpose, lastAccount, baseReason, {
         at: runStartedAt, ok: false, latencyMs: 0, error: finalError.code,
         ...(lastModel === requestedModel ? {} : { requestedModel }),
+        ...redactionFields,
+        ...toolSavings,
+        ...(traceSession === '' ? {} : { session: traceSession }),
       })
     }
     this.pushTrace({

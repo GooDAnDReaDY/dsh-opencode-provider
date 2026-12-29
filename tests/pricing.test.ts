@@ -44,3 +44,24 @@ test('rejects malformed gateway pricing metadata', () => {
   assert.equal(parseGatewayPricing({ text: { input: { price: 1 } } }), undefined)
   assert.equal(parseGatewayPricing({ text: { input: { price: 1 }, output: { price: 2 } }, multipliers: [{ factor: 0, when: { utc_days: { in: ['mon'] } } }] })?.multipliers.length, 0)
 })
+
+test('prices cache reads and cache writes at separate rates', () => {
+  const pricing = parseGatewayPricing({ text: { input: { price: 2 }, output: { price: 4 } } })
+  assert.ok(pricing)
+  assert.equal(pricing.base.cacheRead, 0.2)
+  assert.equal(pricing.base.cacheWrite, 2.5)
+  const cost = priceUsage(pricing, {
+    input: 100_000,
+    output: 100_000,
+    cacheRead: 200_000,
+    cacheWrite: 100_000,
+  }, Date.parse('2026-11-02T00:00:00Z'))
+  assert.ok(Math.abs(cost - 0.89) < 1e-12)
+
+  const explicit = parseGatewayPricing({
+    text: { input: { price: 2, cache: { read: 0.5, write: 3 } }, output: { price: 4 } },
+  })
+  assert.ok(explicit)
+  assert.equal(explicit.base.cacheRead, 0.5)
+  assert.equal(explicit.base.cacheWrite, 3)
+})

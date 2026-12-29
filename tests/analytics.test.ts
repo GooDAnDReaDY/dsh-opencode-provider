@@ -106,3 +106,48 @@ test('reads only numeric metadata from a projection file', () => {
   assert.equal(meta.stats?.steps, 3)
   assert.equal(meta.lastPromptAt, now)
 })
+
+test('computes prompt cache hit rate and estimated savings', () => {
+  const report = aggregateSessions([{
+    lastPromptAt: now - 1000,
+    lastUsed: { provider: GO_PROVIDER, model: 'deepseek-v4.1-flash' },
+    usage: {
+      uncachedInputTokens: 500_000,
+      outputTokens: 0,
+      cacheReadTokens: 300_000,
+      cacheWriteTokens: 200_000,
+    },
+    stats: { turns: 1, steps: 1 },
+  }], 30, now)
+  const row = report.models[0]
+  assert.ok(row)
+  assert.equal(row.cacheHitRate, 0.3)
+  assert.equal(report.summary.cacheHitRate, 0.3)
+  assert.equal(row.partial, false)
+  assert.ok(Math.abs(row.cost - 0.1134) < 1e-12)
+  assert.ok(Math.abs(row.estimatedSavingsUsd - 0.0366) < 1e-12)
+  assert.ok(Math.abs(report.summary.estimatedSavingsUsd - 0.0366) < 1e-12)
+})
+
+test('aggregates tool schema optimization savings from request records', () => {
+  const report = aggregateSessions([{
+    id: 'session-schema',
+    lastPromptAt: now - 1000,
+    lastUsed: { provider: GO_PROVIDER, model: 'deepseek-v4.1-flash' },
+    usage: { uncachedInputTokens: 100, outputTokens: 50 },
+    stats: { turns: 1, steps: 1 },
+  }], 30, now, () => undefined, [{
+    session: 'session-schema',
+    provider: GO_PROVIDER,
+    model: 'deepseek-v4.1-flash',
+    at: now - 1000,
+    inputTokens: 100,
+    outputTokens: 50,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    toolSchemaSavedChars: 4000,
+    toolSchemaSavedTokens: 1000,
+  }])
+  assert.equal(report.summary.toolSchemaSavedChars, 4000)
+  assert.equal(report.summary.toolSchemaSavedTokens, 1000)
+})

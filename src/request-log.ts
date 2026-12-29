@@ -27,6 +27,10 @@ export interface RequestOutcome {
   outputTokens?: number
   cacheReadTokens?: number
   cacheWriteTokens?: number
+  redactedCount?: number
+  ruleTypes?: string[]
+  toolSchemaSavedChars?: number
+  toolSchemaSavedTokens?: number
 }
 
 /** One successful request's usage metadata, used for fallback-aware attribution. */
@@ -39,6 +43,8 @@ export interface RequestUsageRecord {
   outputTokens: number
   cacheReadTokens: number
   cacheWriteTokens: number
+  toolSchemaSavedChars?: number
+  toolSchemaSavedTokens?: number
 }
 
 export interface ModelRequestHeatmap {
@@ -112,6 +118,10 @@ export function recordRequest(
           ...(outcome.outputTokens === undefined ? {} : { outputTokens: outcome.outputTokens }),
           ...(outcome.cacheReadTokens === undefined ? {} : { cacheReadTokens: outcome.cacheReadTokens }),
           ...(outcome.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: outcome.cacheWriteTokens }),
+          ...(outcome.redactedCount === undefined ? {} : { redactedCount: outcome.redactedCount }),
+          ...(outcome.ruleTypes === undefined || outcome.ruleTypes.length === 0 ? {} : { ruleTypes: outcome.ruleTypes }),
+          ...(outcome.toolSchemaSavedChars === undefined ? {} : { toolSchemaSavedChars: outcome.toolSchemaSavedChars }),
+          ...(outcome.toolSchemaSavedTokens === undefined ? {} : { toolSchemaSavedTokens: outcome.toolSchemaSavedTokens }),
         }),
   })}\n`
   queue = queue.then(async () => {
@@ -173,6 +183,8 @@ export async function readRequestUsage(
     const cacheRead = nonNegative(record.cacheReadTokens)
     const cacheWrite = nonNegative(record.cacheWriteTokens)
     if (input + output + cacheRead + cacheWrite === 0) continue
+    const savedChars = nonNegative(record.toolSchemaSavedChars)
+    const savedTokens = nonNegative(record.toolSchemaSavedTokens)
     out.push({
       session,
       provider,
@@ -182,6 +194,8 @@ export async function readRequestUsage(
       outputTokens: output,
       cacheReadTokens: cacheRead,
       cacheWriteTokens: cacheWrite,
+      ...(savedChars > 0 ? { toolSchemaSavedChars: savedChars } : {}),
+      ...(savedTokens > 0 ? { toolSchemaSavedTokens: savedTokens } : {}),
     })
   }
   return out

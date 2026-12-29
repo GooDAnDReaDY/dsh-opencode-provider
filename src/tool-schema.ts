@@ -1,3 +1,16 @@
+import type { ToolSchema } from '@deepseek-ai/dsh-llm'
+
+import { DEFAULT_TOOL_DESCRIPTION_MAX_CHARS, type ToolSchemaOptimization } from './config.ts'
+
+export interface OptimizedToolSchemas {
+  readonly tools: ToolSchema[]
+  readonly savedChars: number
+  readonly savedTokensEstimate: number
+}
+
+const SCHEMA_CACHE_LIMIT = 32
+const schemaCache = new Map<string, { readonly tools: ToolSchema[]; readonly savedChars: number }>()
+
 /**
  * Normalize a tool's parameters schema to the object root the gateway
  * validates. Ported behavior from the Command Code provider: pass an object
@@ -103,4 +116,123 @@ export function normalizeToolParameters(parameters: unknown, depth = 0): Record<
   }
 
   return { type: 'object', properties: {}, additionalProperties: true }
+}
+
+function collapseDescription(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+function truncateDescription(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  const sentence = /[.!?](?:\s|$)/.exec(text)
+  if (sentence !== null && sentence.index + 1 <= maxChars) {
+    return text.slice(0, sentence.index + 1).trim()
+  }
+  return `${text.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`
+}
+
+function optimizeNode(
+  value: unknown,
+  mode: Exclude<ToolSchemaOptimization, 'off'>,
+  maxChars: number,
+  propName?: string,
+): unknown {
+  if (Array.isArray(value)) return value.map((entry) => optimizeNode(entry, mode, maxChars))
+  if (!isRecord(value)) return value
+  const out: Record<string, unknown> = {}
+  for (const key of Object.keys(value).sort()) {
+    if (key === '$schema' || key === '$id') continue
+    const entry = value[key]
+    if (key === 'properties' && isRecord(entry)) {
+      const properties: Record<string, unknown> = {}
+      for (const name of Object.keys(entry).sort()) {
+        properties[name] = optimizeNode(entry[name], mode, maxChars, name)
+      }
+      out.properties = properties
+      continue
+    }
+    if (key === 'description') {
+      if (typeof entry === 'string') {
+        let text = collapseDescription(entry)
+        if (text === '') continue
+        if (mode === 'aggressive') text = truncateDescription(text, maxChars)
+        if (text !== '') out.description = text
+      } else if (entry !== undefined) {
+        out.description = optimizeNode(entry, mode, maxChars)
+      }
+      continue
+    }
+    if (key === 'title') {
+      if (typeof entry === 'string') {
+        if (entry === '' || (propName !== undefined && entry === propName)) continue
+        out.title = entry
+      } else if (entry !== undefined) {
+        out.title = optimizeNode(entry, mode, maxChars)
+      }
+      continue
+    }
+    out[key] = optimizeNode(entry, mode, maxChars)
+  }
+  return out
+}
+
+function optimizeTool(
+  tool: ToolSchema,
+  mode: Exclude<ToolSchemaOptimization, 'off'>,
+  maxChars: number,
+): ToolSchema {
+  let description = typeof tool.description === 'string' ? collapseDescription(tool.description) : tool.description
+  if (mode === 'aggressive' && typeof description === 'string') {
+    description = truncateDescription(description, maxChars)
+  }
+  const parameters = optimizeNode(tool.parameters, mode, maxChars)
+  return { ...tool, description, parameters: parameters as Record<string, unknown> }
+}
+
+function schemaHash(text: string): string {
+  let first = 0x811c9dc5
+  let second = 0x9e3779b9
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index)
+    first = Math.imul(first ^ code, 16_777_619) >>> 0
+    second = Math.imul(second + code, 2_246_822_519) >>> 0
+  }
+  return `${first.toString(16)}${second.toString(16)}-${text.length}`
+}
+
+export function optimizeToolSchemas(
+  tools: readonly ToolSchema[] | undefined,
+  mode: ToolSchemaOptimization,
+  maxChars = DEFAULT_TOOL_DESCRIPTION_MAX_CHARS,
+): OptimizedToolSchemas {
+  if (tools === undefined || tools.length === 0 || mode === 'off') {
+    return { tools: [...(tools ?? [])], savedChars: 0, savedTokensEstimate: 0 }
+  }
+  const limit = Math.max(40, Math.min(2000, Math.trunc(maxChars)))
+  const serialized = JSON.stringify(tools)
+  const cacheKey = `${mode}:${limit}:${schemaHash(serialized)}`
+  const cached = schemaCache.get(cacheKey)
+  if (cached !== undefined) {
+    schemaCache.delete(cacheKey)
+    schemaCache.set(cacheKey, cached)
+    return {
+      tools: cached.tools,
+      savedChars: cached.savedChars,
+      savedTokensEstimate: Math.ceil(cached.savedChars / 4),
+    }
+  }
+  const optimized = tools.map((tool) => optimizeTool(tool, mode, limit))
+  const after = JSON.stringify(optimized)
+  const savedChars = Math.max(0, serialized.length - after.length)
+  schemaCache.set(cacheKey, { tools: optimized, savedChars })
+  while (schemaCache.size > SCHEMA_CACHE_LIMIT) {
+    const oldest = schemaCache.keys().next().value
+    if (oldest === undefined) break
+    schemaCache.delete(oldest)
+  }
+  return {
+    tools: optimized,
+    savedChars,
+    savedTokensEstimate: Math.ceil(savedChars / 4),
+  }
 }

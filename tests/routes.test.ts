@@ -130,6 +130,7 @@ function harness(overrides: { config?: Record<string, unknown>; heatmapError?: b
     },
     accountHealth: () => undefined,
     routingTrace: () => [],
+    redactionTrace: () => [],
   } as unknown as OpenCodeAdapter
 
   const pool = {
@@ -175,6 +176,8 @@ function harness(overrides: { config?: Record<string, unknown>; heatmapError?: b
         outputTokens: 20,
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
+        cacheHitRate: null,
+        estimatedSavingsUsd: 0,
         cost: 0.0001,
         priced: true,
         partial: false,
@@ -193,6 +196,10 @@ function harness(overrides: { config?: Record<string, unknown>; heatmapError?: b
         reasoningTokens: null,
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
+        cacheHitRate: null,
+        estimatedSavingsUsd: 0,
+        toolSchemaSavedChars: 0,
+        toolSchemaSavedTokens: 0,
         cost: 0.0001,
         priced: true,
         partial: false,
@@ -753,6 +760,141 @@ test('notices route gates events when showSwitchNotice is disabled', async () =>
   })
   assert.equal(enabledResult.status, 200)
   assert.equal((enabledResult.body as any).enabled, true)
+})
+
+test('notices route exposes redaction notices when active and notifyUser is on', async () => {
+  const { routes } = harness({
+    config: { secretRedaction: { mode: 'redact', notifyUser: true, customPatterns: [], allowlist: [] } },
+  })
+  const result = await call(routes.get('/dsh-opencode/notices')!, { path: '/dsh-opencode/notices' })
+  assert.equal(result.status, 200)
+  const body = result.body as Record<string, unknown>
+  assert.equal(body.enabled, true)
+  assert.equal(body.redactionEnabled, true)
+  assert.equal(body.switchEnabled, false)
+  assert.deepEqual(body.events, [])
+  assert.deepEqual(body.redactions, [])
+
+  const silent = harness({
+    config: { secretRedaction: { mode: 'redact', notifyUser: false, customPatterns: [], allowlist: [] } },
+  })
+  const silentResult = await call(silent.routes.get('/dsh-opencode/notices')!, { path: '/dsh-opencode/notices' })
+  assert.equal((silentResult.body as Record<string, unknown>).enabled, false)
+  assert.equal((silentResult.body as Record<string, unknown>).redactionEnabled, false)
+})
+
+test('config route saves redaction, prompt cache and tool schema settings and rejects unsafe patterns', async () => {
+  const { routes, mutations } = harness()
+  const post = (body: unknown) => call(routes.get('/dsh-opencode/config')!, {
+    method: 'POST',
+    path: '/dsh-opencode/config',
+    headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1:3080' },
+    body,
+  })
+  const ok = await post({
+    patch: {
+      secretRedaction: {
+        mode: 'redact',
+        notifyUser: false,
+        customPatterns: [' tok_[A-Z]{3} '],
+        allowlist: [' keep-me '],
+      },
+      promptCaching: 'off',
+      promptCachingMinChars: 2048,
+      toolSchemaOptimization: 'aggressive',
+      toolDescriptionMaxChars: 300,
+    },
+  })
+  assert.equal(ok.status, 200)
+  const ops = mutations[0]?.ops as Array<{ path: string[]; value: unknown }>
+  assert.deepEqual(Object.fromEntries(ops.map((op) => [op.path[0], op.value])), {
+    secretRedaction: {
+      mode: 'redact',
+      notifyUser: false,
+      customPatterns: ['tok_[A-Z]{3}'],
+      allowlist: ['keep-me'],
+    },
+    promptCaching: 'off',
+    promptCachingMinChars: 2048,
+    toolSchemaOptimization: 'aggressive',
+    toolDescriptionMaxChars: 300,
+  })
+
+  const invalid = await post({
+    patch: {
+      secretRedaction: {
+        mode: 'redact',
+        notifyUser: true,
+        customPatterns: ['(a+)+'],
+        allowlist: [],
+      },
+    },
+  })
+  assert.equal(invalid.status, 400)
+  assert.match(String((invalid.body as { error?: string }).error), /nested-quantifier/)
+  assert.equal(mutations.length, 1)
+
+  for (const bad of [
+    { secretRedaction: 'block' },
+    { secretRedaction: { mode: 'bogus' } },
+    { secretRedaction: { mode: 'redact', notifyUser: 'yes' } },
+    { secretRedaction: { mode: 'redact', customPatterns: [1] } },
+    { secretRedaction: { mode: 'redact', allowlist: [false] } },
+    { secretRedaction: { mode: 'redact', customPatterns: ['(a|aa)+$'] } },
+    { promptCaching: 'bogus' },
+    { toolSchemaOptimization: 'bogus' },
+  ]) {
+    const rejected = await post({ patch: bad })
+    assert.equal(rejected.status, 400, JSON.stringify(bad))
+  }
+  assert.equal(mutations.length, 1)
+})
+
+test('state route reports the new security and optimization config fields', async () => {
+  const { routes } = harness({
+    config: {
+      secretRedaction: {
+        mode: 'block',
+        notifyUser: true,
+        customPatterns: ['tok_[A-Z]{3}'],
+        allowlist: ['keep-me'],
+      },
+      promptCaching: 'off',
+      promptCachingMinChars: 77,
+      toolSchemaOptimization: 'safe',
+      toolDescriptionMaxChars: 120,
+    },
+  })
+  const state = await call(routes.get('/dsh-opencode/state')!, { path: '/dsh-opencode/state' })
+  assert.equal(state.status, 200)
+  const config = (state.body as { config: Record<string, unknown> }).config
+  assert.deepEqual(config.secretRedaction, {
+    mode: 'block',
+    notifyUser: true,
+    customPatterns: ['tok_[A-Z]{3}'],
+    allowlist: ['keep-me'],
+  })
+  assert.equal(config.promptCaching, 'off')
+  assert.equal(config.promptCachingMinChars, 77)
+  assert.equal(config.toolSchemaOptimization, 'safe')
+  assert.equal(config.toolDescriptionMaxChars, 120)
+})
+
+test('state route exposes invalid static custom patterns so Settings can validate them', async () => {
+  const { routes } = harness({
+    config: {
+      secretRedaction: {
+        mode: 'redact',
+        notifyUser: true,
+        customPatterns: ['(a+)+'],
+        allowlist: [],
+      },
+    },
+  })
+  const state = await call(routes.get('/dsh-opencode/state')!, { path: '/dsh-opencode/state' })
+  assert.equal(state.status, 200)
+  const config = (state.body as { config: { secretRedaction: { customPatterns: string[] } } }).config
+  assert.deepEqual(config.secretRedaction.customPatterns, ['(a+)+'])
 })
 
 

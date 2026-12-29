@@ -17,9 +17,11 @@ import {
   cleanModelAccountRules,
   cleanNonNegativeNumberRecord,
   cleanNumberRecord,
+  cleanSecretRedaction,
   cleanStringArray,
   cleanTransports,
 } from './routes-values.ts'
+import { MAX_CUSTOM_PATTERNS, validateCustomPatterns } from './secret-redactor.ts'
 import { HttpError, refAllowed, validateEndpoint } from './route-guard.ts'
 
 export type ConfigOp = { op: 'set' | 'unset'; path: string[]; value?: unknown }
@@ -141,6 +143,51 @@ export function configOps(
   if ('fallbackOn' in patch) set('fallbackOn', cleanFallbackOn(patch.fallbackOn))
   if ('midStreamRetryEnabled' in patch) set('midStreamRetryEnabled', patch.midStreamRetryEnabled === true)
   if ('firstTokenTimeoutMs' in patch) set('firstTokenTimeoutMs', patch.firstTokenTimeoutMs)
+  if ('promptCaching' in patch) {
+    const value = patch.promptCaching
+    if (value === null || value === undefined) set('promptCaching', null)
+    else if (value === 'auto' || value === 'off') set('promptCaching', value)
+    else throw new HttpError(400, 'promptCaching must be auto or off', 'BAD_REQUEST')
+  }
+  if ('promptCachingMinChars' in patch) set('promptCachingMinChars', patch.promptCachingMinChars)
+  if ('toolSchemaOptimization' in patch) {
+    const value = patch.toolSchemaOptimization
+    if (value === null || value === undefined) set('toolSchemaOptimization', null)
+    else if (value === 'off' || value === 'safe' || value === 'aggressive') set('toolSchemaOptimization', value)
+    else throw new HttpError(400, 'toolSchemaOptimization must be off, safe or aggressive', 'BAD_REQUEST')
+  }
+  if ('toolDescriptionMaxChars' in patch) set('toolDescriptionMaxChars', patch.toolDescriptionMaxChars)
+  if ('secretRedaction' in patch) {
+    if (patch.secretRedaction === null || patch.secretRedaction === undefined) {
+      set('secretRedaction', null)
+    } else if (typeof patch.secretRedaction !== 'object' || Array.isArray(patch.secretRedaction)) {
+      throw new HttpError(400, 'secretRedaction must be an object', 'BAD_REQUEST')
+    } else {
+      const raw = patch.secretRedaction as Record<string, unknown>
+      if ('mode' in raw && raw.mode !== 'off' && raw.mode !== 'redact' && raw.mode !== 'block') {
+        throw new HttpError(400, 'secretRedaction.mode must be off, redact or block', 'BAD_REQUEST')
+      }
+      if ('notifyUser' in raw && typeof raw.notifyUser !== 'boolean') {
+        throw new HttpError(400, 'secretRedaction.notifyUser must be boolean', 'BAD_REQUEST')
+      }
+      for (const field of ['customPatterns', 'allowlist'] as const) {
+        if (!(field in raw)) continue
+        const list = raw[field]
+        if (!Array.isArray(list) || !list.every((entry) => typeof entry === 'string')) {
+          throw new HttpError(400, `secretRedaction.${field} must be an array of strings`, 'BAD_REQUEST')
+        }
+      }
+      const cleaned = cleanSecretRedaction(raw, current.secretRedaction)
+      if (cleaned.customPatterns.length > MAX_CUSTOM_PATTERNS) {
+        throw new HttpError(400, 'too many secret redaction patterns', 'BAD_REQUEST')
+      }
+      const error = validateCustomPatterns(cleaned.customPatterns)
+      if (error !== undefined) {
+        throw new HttpError(400, `invalid secret redaction pattern: ${error}`, 'BAD_REQUEST')
+      }
+      set('secretRedaction', cleaned)
+    }
+  }
   const nextAllowCustom = 'allowCustomEndpoints' in patch
     ? patch.allowCustomEndpoints === true
     : current.allowCustomEndpoints

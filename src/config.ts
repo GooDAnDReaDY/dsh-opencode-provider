@@ -1,6 +1,12 @@
 import z from '@deepseek-ai/schemastery'
 import { sanitizeEndpoint } from './endpoint-policy.ts'
 import { normalizeProxyUrl, normalizeProxyUsername, resolveProxyMode, type ProxyMode } from './proxy.ts'
+import {
+  MAX_ALLOWLIST_ENTRIES,
+  MAX_ALLOWLIST_LENGTH,
+  MAX_CUSTOM_PATTERN_LENGTH,
+  MAX_CUSTOM_PATTERNS,
+} from './secret-redactor.ts'
 
 export type { ProxyMode } from './proxy.ts'
 
@@ -11,7 +17,7 @@ export const DEFAULT_GO_API_BASE = 'https://opencode.ai/inference/go'
 export const DEFAULT_GO_ZEN_BASE = 'https://opencode.ai/zen/go/v1'
 export const DEFAULT_USAGE_URL = 'https://opencode.ai/zen/go/v1/usage'
 export const DEFAULT_AUTH_ENTRY = 'opencode-go'
-export const DEFAULT_USER_AGENT = 'dsh-opencode-provider/0.5.58'
+export const DEFAULT_USER_AGENT = 'dsh-opencode-provider/0.5.59'
 export const DEFAULT_MAX_TOOLS = 128
 export const DEFAULT_CONTEXT_WINDOW = 262_144
 export const DEFAULT_MAX_TOKENS = 32_768
@@ -23,13 +29,32 @@ export const DEFAULT_REQUEST_IMAGE_MAX_BYTES = 1_048_576
 export const DEFAULT_REQUEST_PREPARATION_TIMEOUT_MS = 60_000
 export const DEFAULT_CATALOG_REFRESH_MINUTES = 10
 export const DEFAULT_PROXY_PASSWORD_REF = 'OPENCODE_PROXY_PASSWORD'
+export const DEFAULT_PROMPT_CACHING_MIN_CHARS = 1024
+export const DEFAULT_TOOL_DESCRIPTION_MAX_CHARS = 240
 export const MAX_ACCOUNTS = 20
 
 export type TransportId = 'openai-chat' | 'openai-responses' | 'anthropic' | 'google'
 export type UsageDisplay = 'auto' | 'always' | 'off'
 export type CommandLocale = 'en' | 'zh'
 export type FallbackTrigger = 'rate_limit' | 'quota' | 'server_error' | 'timeout'
+export type SecretRedactionMode = 'off' | 'redact' | 'block'
+export type PromptCachingMode = 'auto' | 'off'
+export type ToolSchemaOptimization = 'off' | 'safe' | 'aggressive'
 export const DEFAULT_FALLBACK_ON: readonly FallbackTrigger[] = ['rate_limit', 'quota', 'server_error']
+
+export interface SecretRedactionConfig {
+  mode?: SecretRedactionMode
+  notifyUser?: boolean
+  customPatterns?: string[]
+  allowlist?: string[]
+}
+
+export interface ResolvedSecretRedaction {
+  mode: SecretRedactionMode
+  notifyUser: boolean
+  customPatterns: readonly string[]
+  allowlist: readonly string[]
+}
 
 export interface AccountConfig {
   label?: string
@@ -143,6 +168,16 @@ export interface Config {
   midStreamRetryEnabled?: boolean
   /** First-token deadline in ms; 0 disables the deadline. */
   firstTokenTimeoutMs?: number
+  /** Outbound secret scanning: off, mask matches, or block the request. */
+  secretRedaction?: SecretRedactionConfig
+  /** Anthropic prompt cache breakpoints; auto enables them on Claude models. */
+  promptCaching?: PromptCachingMode
+  /** Minimum prompt size in characters before cache breakpoints are emitted. */
+  promptCachingMinChars?: number
+  /** Tool schema minimization mode. */
+  toolSchemaOptimization?: ToolSchemaOptimization
+  /** Description truncation limit for aggressive schema optimization. */
+  toolDescriptionMaxChars?: number
 }
 
 function markVolatile<T>(schema: T): T {
@@ -209,6 +244,16 @@ export const Config: z<Config> = z.object({
     .default(['rate_limit', 'quota', 'server_error'])),
   midStreamRetryEnabled: markVolatile(z.boolean().default(true)),
   firstTokenTimeoutMs: markVolatile(z.number().min(0).max(2_147_483_647).step(1).default(0)),
+  secretRedaction: markVolatile(z.object({
+    mode: z.union(['off', 'redact', 'block']).default('off'),
+    notifyUser: z.boolean().default(true),
+    customPatterns: z.array(z.string()).default([]),
+    allowlist: z.array(z.string()).default([]),
+  }).default({ mode: 'off', notifyUser: true, customPatterns: [], allowlist: [] })),
+  promptCaching: markVolatile(z.union(['auto', 'off']).default('auto')),
+  promptCachingMinChars: markVolatile(z.number().min(0).max(1_000_000).step(1).default(DEFAULT_PROMPT_CACHING_MIN_CHARS)),
+  toolSchemaOptimization: markVolatile(z.union(['off', 'safe', 'aggressive']).default('off')),
+  toolDescriptionMaxChars: markVolatile(z.number().min(40).max(2000).step(1).default(DEFAULT_TOOL_DESCRIPTION_MAX_CHARS)),
 })
 
 export interface ResolvedConfig {
@@ -260,6 +305,11 @@ export interface ResolvedConfig {
   fallbackOn: readonly FallbackTrigger[]
   midStreamRetryEnabled: boolean
   firstTokenTimeoutMs: number
+  secretRedaction: ResolvedSecretRedaction
+  promptCaching: PromptCachingMode
+  promptCachingMinChars: number
+  toolSchemaOptimization: ToolSchemaOptimization
+  toolDescriptionMaxChars: number
 }
 
 /** Read each volatile field through its live reference, if the loader installed one. */
@@ -353,6 +403,40 @@ function fallbackTriggers(value: unknown): FallbackTrigger[] {
     }
   }
   return out
+}
+
+function secretRedactionOf(value: unknown): ResolvedSecretRedaction {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return { mode: 'off', notifyUser: true, customPatterns: [], allowlist: [] }
+  }
+  const raw = value as Record<string, unknown>
+  const mode = raw.mode === 'redact' || raw.mode === 'block' ? raw.mode : 'off'
+  const patterns = Array.isArray(raw.customPatterns)
+    ? raw.customPatterns
+      .filter((entry): entry is string => typeof entry === 'string')
+      .map((entry) => entry.trim().slice(0, MAX_CUSTOM_PATTERN_LENGTH + 1))
+      .filter((entry) => entry !== '')
+    : []
+  const allowlist = Array.isArray(raw.allowlist)
+    ? raw.allowlist
+      .filter((entry): entry is string => typeof entry === 'string')
+      .map((entry) => entry.trim())
+      .filter((entry) => entry !== '')
+      .slice(0, MAX_ALLOWLIST_ENTRIES)
+      .map((entry) => entry.slice(0, MAX_ALLOWLIST_LENGTH))
+    : []
+  return {
+    mode,
+    notifyUser: raw.notifyUser !== false,
+    customPatterns: [...new Set(patterns)].slice(0, MAX_CUSTOM_PATTERNS + 1),
+    allowlist: [...new Set(allowlist)],
+  }
+}
+
+function boundedInt(value: unknown, fallback: number, min: number, max: number): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(min, Math.min(max, Math.trunc(value)))
+    : fallback
 }
 
 function transportRecord(value: unknown): Record<string, TransportId> {
@@ -458,5 +542,17 @@ export function resolveConfig(config: Config): ResolvedConfig {
       && config.firstTokenTimeoutMs >= 0
       ? Math.trunc(config.firstTokenTimeoutMs)
       : 0,
+    secretRedaction: secretRedactionOf(config.secretRedaction),
+    promptCaching: config.promptCaching === 'off' ? 'off' : 'auto',
+    promptCachingMinChars: boundedInt(config.promptCachingMinChars, DEFAULT_PROMPT_CACHING_MIN_CHARS, 0, 1_000_000),
+    toolSchemaOptimization: config.toolSchemaOptimization === 'safe' || config.toolSchemaOptimization === 'aggressive'
+      ? config.toolSchemaOptimization
+      : 'off',
+    toolDescriptionMaxChars: boundedInt(
+      config.toolDescriptionMaxChars,
+      DEFAULT_TOOL_DESCRIPTION_MAX_CHARS,
+      40,
+      2000,
+    ),
   }
 }

@@ -45,6 +45,8 @@ export interface ModelUsageRow {
   outputTokens: number
   cacheReadTokens: number
   cacheWriteTokens: number
+  cacheHitRate: number | null
+  estimatedSavingsUsd: number
   cost: number
   priced: boolean
   partial: boolean
@@ -64,6 +66,10 @@ export interface AnalyticsSummary {
   reasoningTokens: number | null
   cacheReadTokens: number
   cacheWriteTokens: number
+  cacheHitRate: number | null
+  estimatedSavingsUsd: number
+  toolSchemaSavedChars: number
+  toolSchemaSavedTokens: number
   cost: number
   priced: boolean
   partial: boolean
@@ -130,6 +136,11 @@ interface ProjectionFile {
 
 function count(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+}
+
+function cacheHitRate(input: number, cacheRead: number, cacheWrite: number): number | null {
+  const denominator = input + cacheRead + cacheWrite
+  return denominator > 0 ? cacheRead / denominator : null
 }
 
 function obj(value: unknown): Record<string, unknown> | undefined {
@@ -238,6 +249,9 @@ export function aggregateSessions(
     cacheReadTokens: 0,
     cacheWriteTokens: 0,
     cost: 0,
+    estimatedSavingsUsd: 0,
+    toolSchemaSavedChars: 0,
+    toolSchemaSavedTokens: 0,
     priced: false,
     partial: false,
     free: true,
@@ -282,6 +296,8 @@ export function aggregateSessions(
       return bucket
     }
     const records = session.id === undefined ? [] : usageBySession.get(session.id) ?? []
+    total.toolSchemaSavedChars += records.reduce((sum, record) => sum + (record.toolSchemaSavedChars ?? 0), 0)
+    total.toolSchemaSavedTokens += records.reduce((sum, record) => sum + (record.toolSchemaSavedTokens ?? 0), 0)
     if (records.length === 0) {
       const bucket = bucketFor(provider, model)
       bucket.input = input
@@ -330,6 +346,7 @@ export function aggregateSessions(
     const steps = session.stats?.steps ?? 0
     const ttftSteps = session.stats?.ttftSteps ?? 0
     let cost = 0
+    let savings = 0
     let priced = false
     let free = true
     let partial = false
@@ -338,15 +355,37 @@ export function aggregateSessions(
       const bucketLive = pricingFor(bucket.provider, bucket.model)
       const bucketPriced = bucketMeta !== undefined || bucketLive !== undefined
       const bucketFree = bucketMeta?.free === true
-      const bucketPartial = bucket.cacheWrite > 0 || !bucketPriced
-      const bucketCost = !bucketFree && bucketPriced
-        ? bucketLive !== undefined
-          ? priceUsage(bucketLive, { input: bucket.input, output: bucket.output, cacheRead: bucket.cacheRead }, at)
-          : bucketMeta !== undefined
-            ? (bucket.input * bucketMeta.cost.input + bucket.output * bucketMeta.cost.output + bucket.cacheRead * bucketMeta.cost.cacheRead) / 1_000_000
-            : 0
-        : 0
+      const bucketPartial = !bucketPriced
+      let bucketCost = 0
+      let bucketSavings = 0
+      if (!bucketFree && bucketPriced) {
+        if (bucketLive !== undefined) {
+          const actual = priceUsage(bucketLive, {
+            input: bucket.input,
+            output: bucket.output,
+            cacheRead: bucket.cacheRead,
+            cacheWrite: bucket.cacheWrite,
+          }, at)
+          const full = priceUsage(bucketLive, {
+            input: bucket.input + bucket.cacheRead + bucket.cacheWrite,
+            output: bucket.output,
+            cacheRead: 0,
+            cacheWrite: 0,
+          }, at)
+          bucketCost = actual
+          bucketSavings = full - actual
+        } else if (bucketMeta !== undefined) {
+          const baseRate = bucketMeta.cost.input
+          const actualInput = bucket.input * baseRate
+            + bucket.cacheRead * bucketMeta.cost.cacheRead
+            + bucket.cacheWrite * baseRate * 1.25
+          const fullInput = (bucket.input + bucket.cacheRead + bucket.cacheWrite) * baseRate
+          bucketCost = (actualInput + bucket.output * bucketMeta.cost.output) / 1_000_000
+          bucketSavings = (fullInput - actualInput) / 1_000_000
+        }
+      }
       cost += bucketCost
+      savings += bucketSavings
       priced = priced || bucketPriced
       free = free && bucketFree
       partial = partial || bucketPartial
@@ -363,6 +402,8 @@ export function aggregateSessions(
           outputTokens: 0,
           cacheReadTokens: 0,
           cacheWriteTokens: 0,
+          cacheHitRate: null,
+          estimatedSavingsUsd: 0,
           cost: 0,
           priced: bucketPriced,
           partial: bucketPartial,
@@ -378,6 +419,7 @@ export function aggregateSessions(
       row.outputTokens += bucket.output
       row.cacheReadTokens += bucket.cacheRead
       row.cacheWriteTokens += bucket.cacheWrite
+      row.estimatedSavingsUsd += bucketSavings
       row.priced = row.priced || bucketPriced
       row.partial = row.partial || bucketPartial
       row.free = row.free && bucketFree
@@ -446,6 +488,7 @@ export function aggregateSessions(
     total.cacheReadTokens += cacheRead
     total.cacheWriteTokens += cacheWrite
     total.cost += cost
+    total.estimatedSavingsUsd += savings
     total.priced = total.priced || priced
     total.partial = total.partial || partial
     total.free = total.free && free
@@ -463,6 +506,10 @@ export function aggregateSessions(
     reasoningTokens: null,
     cacheReadTokens: total.cacheReadTokens,
     cacheWriteTokens: total.cacheWriteTokens,
+    cacheHitRate: cacheHitRate(total.inputTokens, total.cacheReadTokens, total.cacheWriteTokens),
+    estimatedSavingsUsd: total.estimatedSavingsUsd,
+    toolSchemaSavedChars: total.toolSchemaSavedChars,
+    toolSchemaSavedTokens: total.toolSchemaSavedTokens,
     cost: total.cost,
     priced: total.priced,
     partial: total.partial,
@@ -471,6 +518,10 @@ export function aggregateSessions(
     avgLatencyMs: total.requests > 0 ? total.llmMs / total.requests : null,
     errors: null,
     successRate: null,
+  }
+
+  for (const row of models.values()) {
+    row.cacheHitRate = cacheHitRate(row.inputTokens, row.cacheReadTokens, row.cacheWriteTokens)
   }
 
   return {

@@ -36,6 +36,8 @@ export const CSS = `
 .oc-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .oc-label { font-size: 12px; font-weight: 550; opacity: 0.86; }
 .oc-input, .oc-select { font: inherit; font-size: 13px; padding: 6px 8px; border-radius: 7px; border: 1px solid var(--oc-border-strong); background: var(--oc-fill-soft); color: inherit; min-width: 0; }
+textarea.oc-input { resize: vertical; }
+.oc-pre { margin: 0; padding: 8px 10px; border: 1px solid var(--oc-border); border-radius: 7px; background: var(--oc-fill-soft); color: var(--oc-text); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; }
 .oc-input:focus, .oc-select:focus { outline: 2px solid var(--oc-focus); outline-offset: 1px; }
 .oc-button { font: inherit; font-size: 13px; padding: 6px 11px; border-radius: 7px; border: 1px solid var(--oc-border-strong); background: var(--oc-fill-hover); color: inherit; cursor: pointer; }
 .oc-button:hover:not(:disabled) { background: var(--oc-fill-active); }

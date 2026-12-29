@@ -490,6 +490,137 @@ test('routing trace carries the DSH session for switch notices', async () => {
   assert.equal(adapter.routingTrace()[0]?.session, 'session-123')
 })
 
+test('redacts outbound secrets, logs counts only and records a user notice', async () => {
+  const outcomes: RequestOutcome[] = []
+  let sent = ''
+  const adapter = adapterWith(
+    (async (_url, init) => {
+      sent = String(init?.body)
+      return new Response(streamOf(), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }) as typeof fetch,
+    (_provider, _model, _purpose, _account, _reason, outcome) => {
+      if (outcome !== undefined) outcomes.push(outcome)
+    },
+    testCooldownPath(),
+    undefined,
+    {
+      secretRedaction: {
+        mode: 'redact',
+        notifyUser: true,
+        customPatterns: [],
+        allowlist: [],
+      },
+    },
+  )
+  for await (const _chunk of adapter.stream({
+    provider: GO_PROVIDER,
+    model: 'deepseek-v4.1-flash',
+    sessionId: 'session-redact' as never,
+    system: 'system sk-ant-api03-SYSTEMSECRET12345',
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'token sk-ant-api03-USERSECRET123456' }] }],
+    maxTokens: 8,
+  })) {
+    // Drain the stream.
+  }
+  assert.equal(sent.includes('sk-ant-api03-'), false)
+  assert.match(sent, /\[REDACTED:ANTHROPIC_KEY#1\]/)
+  assert.match(sent, /\[REDACTED:ANTHROPIC_KEY#2\]/)
+  const outcome = outcomes[0]
+  assert.equal(outcome?.redactedCount, 2)
+  assert.deepEqual(outcome?.ruleTypes, ['ANTHROPIC_KEY'])
+  assert.equal(JSON.stringify(outcomes).includes('SECRET'), false)
+  const notices = adapter.redactionTrace()
+  assert.equal(notices.length, 1)
+  assert.equal(notices[0]?.count, 2)
+  assert.equal(notices[0]?.session, 'session-redact')
+})
+
+test('block mode rejects locally with SECRET_DETECTED and never sends the secret', async () => {
+  const outcomes: RequestOutcome[] = []
+  let called = false
+  const adapter = adapterWith(
+    (async () => {
+      called = true
+      return new Response(streamOf(), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }) as typeof fetch,
+    (_provider, _model, _purpose, _account, _reason, outcome) => {
+      if (outcome !== undefined) outcomes.push(outcome)
+    },
+    testCooldownPath(),
+    undefined,
+    {
+      secretRedaction: {
+        mode: 'block',
+        notifyUser: true,
+        customPatterns: [],
+        allowlist: [],
+      },
+    },
+  )
+  await assert.rejects(async () => {
+    for await (const _chunk of adapter.stream({
+      provider: GO_PROVIDER,
+      model: 'deepseek-v4.1-flash',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'key sk-ant-api03-BOOMSECRET123456' }] }],
+      maxTokens: 8,
+    })) {
+      // Drain.
+    }
+  }, (error: unknown) => {
+    const failure = error as { code?: string; message?: string }
+    assert.equal(failure.code, 'SECRET_DETECTED')
+    assert.match(failure.message ?? '', /ANTHROPIC_KEY/)
+    assert.equal((failure.message ?? '').includes('BOOMSECRET'), false)
+    return true
+  })
+  assert.equal(called, false)
+  assert.equal(outcomes[0]?.error, 'SECRET_DETECTED')
+  assert.equal(outcomes[0]?.redactedCount, 1)
+  assert.deepEqual(outcomes[0]?.ruleTypes, ['ANTHROPIC_KEY'])
+  assert.equal(JSON.stringify(outcomes).includes('BOOMSECRET'), false)
+  assert.equal(adapter.redactionTrace().length, 0)
+})
+
+test('safe tool schema optimization reduces outbound definitions and logs savings', async () => {
+  let body: { tools?: Array<Record<string, unknown>> } | undefined
+  const outcomes: RequestOutcome[] = []
+  const adapter = adapterWith(
+    (async (_url, init) => {
+      body = JSON.parse(String(init?.body)) as { tools?: Array<Record<string, unknown>> }
+      return new Response(streamOf(), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }) as typeof fetch,
+    (_provider, _model, _purpose, _account, _reason, outcome) => {
+      if (outcome !== undefined) outcomes.push(outcome)
+    },
+    testCooldownPath(),
+    undefined,
+    { toolSchemaOptimization: 'safe', toolDescriptionMaxChars: 240 },
+  )
+  const tools = [{
+    name: 'search',
+    description: '  Search   files\nnow  ',
+    parameters: {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      $id: '#/args',
+      type: 'object',
+      properties: {
+        q: { type: 'string', title: 'q', description: '   ' },
+      },
+      required: ['q'],
+    },
+  }] as unknown as ToolSchema[]
+  await collect(adapter, 'deepseek-v4.1-flash', tools)
+  const tool = body?.tools?.[0] as { function?: Record<string, unknown> } | undefined
+  assert.equal(tool?.function?.description, 'Search files now')
+  const serialized = JSON.stringify(body)
+  assert.equal(serialized.includes('$schema'), false)
+  assert.equal(serialized.includes('$id'), false)
+  assert.match(serialized, /"required":\["q"\]/)
+  const outcome = outcomes[0]
+  assert.ok((outcome?.toolSchemaSavedChars ?? 0) > 0)
+  assert.equal(outcome?.toolSchemaSavedTokens, Math.ceil((outcome?.toolSchemaSavedChars ?? 0) / 4))
+})
+
 test('autoSwitch off keeps the selected account and does not rotate', async () => {
   const seen: string[] = []
   const adapter = adapterWith((async (_url, init) => {

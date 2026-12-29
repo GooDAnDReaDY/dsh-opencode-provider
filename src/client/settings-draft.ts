@@ -1,4 +1,10 @@
-import type { FallbackTrigger } from '../config.ts'
+import type {
+  FallbackTrigger,
+  PromptCachingMode,
+  SecretRedactionMode,
+  ToolSchemaOptimization,
+} from '../config.ts'
+import { validateCustomPatterns, type CustomPatternError } from '../secret-redactor.ts'
 import type { HostState, ProxyMode, TransportId } from './api.ts'
 
 export interface Draft {
@@ -47,6 +53,38 @@ export interface Draft {
   fallbackOn: FallbackTrigger[]
   midStreamRetryEnabled: boolean
   firstTokenTimeoutMs: string
+  secretRedactionMode: SecretRedactionMode
+  secretRedactionNotifyUser: boolean
+  secretRedactionCustomPatterns: string
+  secretRedactionAllowlist: string
+  promptCaching: PromptCachingMode
+  promptCachingMinChars: string
+  toolSchemaOptimization: ToolSchemaOptimization
+  toolDescriptionMaxChars: string
+}
+
+export function parseSecretList(text: string): string[] {
+  const out: string[] = []
+  for (const part of text.split(/\r?\n/)) {
+    const entry = part.trim()
+    if (entry !== '' && !out.includes(entry)) out.push(entry)
+  }
+  return out
+}
+
+export function secretPatternError(draft: Draft): CustomPatternError | undefined {
+  return validateCustomPatterns(parseSecretList(draft.secretRedactionCustomPatterns))
+}
+
+export function secretPatternErrorKey(error: CustomPatternError): string {
+  switch (error) {
+    case 'empty': return 'secretRedactionPatternEmpty'
+    case 'too-long': return 'secretRedactionPatternTooLong'
+    case 'too-many': return 'secretRedactionPatternTooMany'
+    case 'invalid': return 'secretRedactionPatternInvalid'
+    case 'nested-quantifier': return 'secretRedactionPatternNested'
+    case 'ambiguous-repetition': return 'secretRedactionPatternAmbiguous'
+  }
 }
 
 export function parseChainTargets(text: string): string[] {
@@ -150,6 +188,14 @@ export function draftOf(state: HostState): Draft {
     fallbackOn: Array.isArray(state.config.fallbackOn) ? [...state.config.fallbackOn] : [],
     midStreamRetryEnabled: state.config.midStreamRetryEnabled !== false,
     firstTokenTimeoutMs: String(state.config.firstTokenTimeoutMs ?? 0),
+    secretRedactionMode: state.config.secretRedaction?.mode ?? 'off',
+    secretRedactionNotifyUser: state.config.secretRedaction?.notifyUser !== false,
+    secretRedactionCustomPatterns: (state.config.secretRedaction?.customPatterns ?? []).join('\n'),
+    secretRedactionAllowlist: (state.config.secretRedaction?.allowlist ?? []).join('\n'),
+    promptCaching: state.config.promptCaching === 'off' ? 'off' : 'auto',
+    promptCachingMinChars: String(state.config.promptCachingMinChars ?? 1024),
+    toolSchemaOptimization: state.config.toolSchemaOptimization ?? 'off',
+    toolDescriptionMaxChars: String(state.config.toolDescriptionMaxChars ?? 240),
   }
 }
 
@@ -228,6 +274,16 @@ export function patchOf(draft: Draft): Record<string, unknown> {
     fallbackOn: [...draft.fallbackOn],
     midStreamRetryEnabled: draft.midStreamRetryEnabled,
     firstTokenTimeoutMs: numberOrNull(draft.firstTokenTimeoutMs),
+    secretRedaction: {
+      mode: draft.secretRedactionMode,
+      notifyUser: draft.secretRedactionNotifyUser,
+      customPatterns: parseSecretList(draft.secretRedactionCustomPatterns),
+      allowlist: parseSecretList(draft.secretRedactionAllowlist),
+    },
+    promptCaching: draft.promptCaching,
+    promptCachingMinChars: numberOrNull(draft.promptCachingMinChars),
+    toolSchemaOptimization: draft.toolSchemaOptimization,
+    toolDescriptionMaxChars: numberOrNull(draft.toolDescriptionMaxChars),
   }
 }
 

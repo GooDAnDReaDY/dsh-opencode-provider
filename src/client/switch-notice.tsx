@@ -10,13 +10,23 @@ interface SwitchNoticeProps {
   readonly t: (key: string) => string
 }
 
-interface Notice {
+interface SwitchNoticeData {
+  readonly kind: 'switch'
   readonly account: string
   readonly model: string
   readonly requestedModel?: string
   readonly reason: string
   readonly at: number
 }
+
+interface RedactionNoticeData {
+  readonly kind: 'redaction'
+  readonly count: number
+  readonly ruleTypes: readonly string[]
+  readonly at: number
+}
+
+type Notice = SwitchNoticeData | RedactionNoticeData
 
 /** Ambient notice under the composer when this conversation switched accounts. */
 export function SwitchNotice({ sessionId, t }: SwitchNoticeProps): ReactNode {
@@ -37,7 +47,7 @@ export function SwitchNotice({ sessionId, t }: SwitchNoticeProps): ReactNode {
 
     const poll = (): void => {
       void fetchNotices()
-        .then(({ events, enabled }) => {
+        .then(({ events, enabled, redactions }) => {
           if (!alive) return
           if (enabled === false) {
             setNotice(null)
@@ -56,9 +66,23 @@ export function SwitchNotice({ sessionId, t }: SwitchNoticeProps): ReactNode {
                 || entry.reason === 'model-fallback'
                 || (entry.requestedModel !== undefined && entry.requestedModel !== entry.model)))
             .sort((left, right) => right.at - left.at)[0]
+          const redaction = (redactions ?? [])
+            .filter((entry) => entry.session === String(sessionId) && entry.at > seenAt.current && entry.count > 0)
+            .sort((left, right) => right.at - left.at)[0]
+          if (redaction !== undefined && (event === undefined || redaction.at >= event.at)) {
+            seenAt.current = redaction.at
+            setNotice({
+              kind: 'redaction',
+              count: redaction.count,
+              ruleTypes: redaction.ruleTypes,
+              at: redaction.at,
+            })
+            return
+          }
           if (event === undefined) return
           seenAt.current = event.at
           setNotice({
+            kind: 'switch',
             account: event.account,
             model: event.model,
             ...(event.requestedModel === undefined ? {} : { requestedModel: event.requestedModel }),
@@ -87,6 +111,15 @@ export function SwitchNotice({ sessionId, t }: SwitchNoticeProps): ReactNode {
   }, [notice])
 
   if (notice === null) return null
+  if (notice.kind === 'redaction') {
+    return (
+      <div className="oc-switch-notice" role="status">
+        {t('secretRedactionNotice')
+          .replace('{count}', String(notice.count))
+          .replace('{rules}', notice.ruleTypes.join(', '))}
+      </div>
+    )
+  }
   const modelChanged = notice.reason === 'model-fallback'
     || (notice.requestedModel !== undefined && notice.requestedModel !== notice.model)
   if (modelChanged) {

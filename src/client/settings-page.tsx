@@ -20,10 +20,26 @@ import {
 } from './api.ts'
 import { UsageBars } from './usage-bars.tsx'
 import { CONFIG_CHANGED_EVENT } from './events.ts'
-import { draftOf, mergeDraft, patchOf, safeSame, validateFallbackDraft, type Draft } from './settings-draft.ts'
+import {
+  draftOf,
+  mergeDraft,
+  patchOf,
+  safeSame,
+  secretPatternError,
+  secretPatternErrorKey,
+  validateFallbackDraft,
+  type Draft,
+} from './settings-draft.ts'
 import { accountMark, limitsCell, usageChip } from './settings-widgets.tsx'
 import { PluginUpdateCard } from './update-card.tsx'
-import { AccountsCard, AdvancedCard, FallbackCard, ModelRulesCard, SidebarCard } from './settings-sections.tsx'
+import {
+  AccountsCard,
+  AdvancedCard,
+  FallbackCard,
+  ModelRulesCard,
+  SecretRedactionCard,
+  SidebarCard,
+} from './settings-sections.tsx'
 import { ageText, keyStatusClass, keyStatusLabel } from './settings-labels.ts'
 import { authRefForEntry } from './auth-ref.ts'
 import { setAdminToken } from './admin-token.ts'
@@ -103,6 +119,12 @@ export function OpenCodeSettingsPage(props: { t: (key: string) => string; close?
     setSaving(true)
     setError(null)
     try {
+      const patternError = secretPatternError(draft)
+      if (patternError !== undefined) {
+        setError(t(secretPatternErrorKey(patternError)))
+        setSaving(false)
+        return
+      }
       const validation = validateFallbackDraft(draft.fallbackChains, state === null ? [] : state.models.map((model) => model.id))
       if (validation.cycle) {
         setError(t('fallbackCycleError'))
@@ -617,6 +639,8 @@ export function OpenCodeSettingsPage(props: { t: (key: string) => string; close?
       <ModelRulesCard t={t} draft={draft} update={update} />
 
       <FallbackCard t={t} draft={draft} update={update} state={state} />
+
+      <SecretRedactionCard t={t} draft={draft} update={update} />
 
       <section className="oc-card">
         <h3 className="oc-card-title">{t('routing')}</h3>

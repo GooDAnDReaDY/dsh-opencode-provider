@@ -1,10 +1,18 @@
-import type { FallbackTrigger, ProxyMode, UsageDisplay } from '../config.ts'
+import type {
+  FallbackTrigger,
+  PromptCachingMode,
+  ProxyMode,
+  ResolvedSecretRedaction,
+  SecretRedactionMode,
+  ToolSchemaOptimization,
+  UsageDisplay,
+} from '../config.ts'
 import { CONSOLE_PROVIDER, GO_PROVIDER } from '../provider-ids.ts'
 import type { SubscriptionLimits } from '../subscription-limits.ts'
 import { getAdminToken } from './admin-token.ts'
 
 export type TransportId = 'openai-chat' | 'openai-responses' | 'anthropic' | 'google'
-export type { ProxyMode } from '../config.ts'
+export type { ProxyMode, PromptCachingMode, SecretRedactionMode, ToolSchemaOptimization } from '../config.ts'
 
 export interface PublicConfig {
   apiKeyEnv: string
@@ -53,6 +61,11 @@ export interface PublicConfig {
   fallbackOn: readonly FallbackTrigger[]
   midStreamRetryEnabled: boolean
   firstTokenTimeoutMs: number
+  secretRedaction: ResolvedSecretRedaction
+  promptCaching: PromptCachingMode
+  promptCachingMinChars: number
+  toolSchemaOptimization: ToolSchemaOptimization
+  toolDescriptionMaxChars: number
 }
 
 export interface RoutingTraceRow {
@@ -168,9 +181,19 @@ export function fetchState(): Promise<HostState> {
   return call<HostState>('/dsh-opencode/state')
 }
 
+export interface RedactionNotice {
+  at: number
+  session?: string
+  count: number
+  ruleTypes: readonly string[]
+}
+
 export interface RoutingNotices {
   events: RoutingTraceRow[]
   enabled?: boolean
+  switchEnabled?: boolean
+  redactionEnabled?: boolean
+  redactions?: RedactionNotice[]
 }
 
 export function fetchNotices(): Promise<RoutingNotices> {
@@ -269,6 +292,8 @@ export interface ModelUsageRow {
   outputTokens: number
   cacheReadTokens: number
   cacheWriteTokens: number
+  cacheHitRate: number | null
+  estimatedSavingsUsd: number
   cost: number
   priced: boolean
   partial: boolean
@@ -288,6 +313,10 @@ export interface AnalyticsSummary {
   reasoningTokens: number | null
   cacheReadTokens: number
   cacheWriteTokens: number
+  cacheHitRate: number | null
+  estimatedSavingsUsd: number
+  toolSchemaSavedChars: number
+  toolSchemaSavedTokens: number
   cost: number
   priced: boolean
   partial: boolean

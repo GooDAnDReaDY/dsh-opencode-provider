@@ -97,6 +97,9 @@ graph LR
 - **流中断恢复**：在首个有效输出前出现连接中断、空响应、可重试 SSE 错误（`overloaded_error`、`rate_limit_error`、`api_error`、`server_error`）或首包超时时，会在下一个健康账户上重试。未完成的第一个工具调用不会发送给 DSH；一旦输出有效文本、推理或完整工具调用，就禁止重试。由 `midStreamRetryEnabled`（默认开启）和 `firstTokenTimeoutMs`（默认 0，关闭）控制。
 - **跨模型回退**：可选的 `fallbackChains`、`fallbackEnabled` 与 `fallbackOn`（`rate_limit`、`quota`、`server_error`、`timeout`）在当前模型所有账户失败后切换到下一个模型。最多三次切换，拒绝循环，图片请求跳过纯文本模型；请求会按目标传输协议重新构造并记录实际使用的模型。
 - **跨传输历史清理器**：孤立 tool_result 转为安全文本，未闭合 tool-call 补充 `[tool execution interrupted]` 结果，丢弃没有有效签名的外部 thinking 块，移除空文本并合并连续同角色消息，为 Anthropic/Google 规范化工具调用 ID。
+- **外发密钥脱敏**：`secretRedaction.mode`（默认 `off`，可选 `redact`、`block`）与 `notifyUser`。扫描 system、消息文本和 tool_result（跳过图像与文件块）：PEM 私钥、常见 token 前缀、URL 凭据、经过校验的自定义正则和精确 allowlist。`redact` 替换为 `[REDACTED:TYPE#N]`；`block` 在本地以 `LlmError` 码 `SECRET_DETECTED` 终止并仅返回规则类型。请求日志只记录 `redactedCount`/`ruleTypes`；设置页提供本地规则测试，`notifyUser` 在输入框下方显示提示。
+- **提示词缓存（Anthropic）**：Claude 模型默认 `promptCaching: auto`，`promptCachingMinChars` 默认 1024；添加最多 4 个 ephemeral `cache_control` 断点（system、tools、最近消息块），保留已有标记；从 `message_start` 与 `message_delta` 合并 `cache_read_input_tokens`/`cache_creation_input_tokens`。分析面板展示 Prompt cache 区块（命中率与预计节省）；cache read 按 0.1×、cache write 按 1.25× input 计费，除非网关提供明确费率。
+- **工具 Schema 优化**：`toolSchemaOptimization`（默认 `off`，可选 `safe`、`aggressive`）与 `toolDescriptionMaxChars`（240）。safe 移除 `$schema`/`$id`、多余空白、空 description 与冗余 title，并确定性地排序键；aggressive 另外截断描述，保留首句与 enum。校验关键字保持不变，结果使用 LRU 32 缓存，`toolSchemaSavedChars`/`toolSchemaSavedTokens` 记录到请求日志和分析摘要。
 - **侧边栏配额卡片**：**Auto / Always / Off** 模式；`Auto` 在存在 Go 用量时显示，`Off` 停止后台轮询。
 - **多账户额度与健康监控**：每行独立展示 5 小时、每周与每月使用情况，活跃账户驱动侧边栏与配额面板。
 - **每账户预计可用时长**：按各窗口的平均消耗速度估算耗尽时间，并标记在重置前最先耗尽的窗口；API 仅提供当前百分比与重置时间，因此为近似值。
@@ -106,7 +109,7 @@ graph LR
 - **会话粘性账户**：同一会话优先使用上次成功的账户，并通过本地 `sticky.json` 跨重启保留（仅哈希后的 session id 和密钥指纹）；显式模型规则、固定账户和配额回退优先。
 - **路由追踪**：配额面板显示最近的账户/模型决策（`rule`、`sticky`、`rotation`、`quota-fallback`、`model-fallback`），不记录提示词或密钥。
 - **按账户请求统计**：请求日志记录 `ok`、`latencyMs`、`ttftMs` 和 `error`；热力图表格显示每个账户的请求数、错误数及平均延迟/TTFT。
-- **本地时间请求热力图**：星期×小时交互式热力图，排除系统心跳与重复记录，可按模型或账户过滤，仅保存 `{at, provider, model, purpose, account, reason, ok, latencyMs, ttftMs, error, attempts, requestedModel, retryReason, session, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens}` 元数据（不适用时省略可选字段），不保存任何提示词与回复。
+- **本地时间请求热力图**：星期×小时交互式热力图，排除系统心跳与重复记录，可按模型或账户过滤，仅保存 `{at, provider, model, purpose, account, reason, ok, latencyMs, ttftMs, error, attempts, requestedModel, retryReason, session, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, redactedCount, ruleTypes, toolSchemaSavedChars, toolSchemaSavedTokens}` 元数据（不适用时省略可选字段），不保存任何提示词、回复、密钥或检测到的密钥值。
 - **稳定的 `x-opencode-session` 标头**：根据 DSH 会话 ID 派生，确保重试与连续对话复用相同的网关路由键。
 - **实时模型目录**：自动从 `/v1/models` 同步，并以 `models.dev` 生成文件作为回退。
 - **代理模式**：实时 `proxyMode`（`system`、`direct` 或 `custom`）控制推理、模型目录和额度检查。`system` 跟随宿主 `HTTP_PROXY`/`HTTPS_PROXY` 环境；`direct` 忽略代理环境强制直连；`custom` 使用 `proxyUrl`（HTTP、HTTPS 或 SOCKS5）并复用 dispatcher。默认行为不变：空的 `proxyUrl` 继承宿主系统代理，`proxyUrl: ""` 并不等于直连；已有非空 `proxyUrl` 的旧配置仍按 `custom` 处理。`proxyUsername` 与凭据服务中的密码可为 HTTP 和 SOCKS5 启用 Basic 认证，密码不会返回浏览器。使用 `system` 时也可将 `opencode.ai` 加入 `NO_PROXY` 来绕过宿主代理。
@@ -158,6 +161,11 @@ dsh plugin --profile web add @goodandready/dsh-opencode-provider@<version>
     # fallbackChains: { "gpt-6-luna": ["claude-haiku-5-5"] }
     # midStreamRetryEnabled: true
     # firstTokenTimeoutMs: 0
+    # secretRedaction: { mode: off, notifyUser: true, customPatterns: [], allowlist: [] }
+    # promptCaching: auto
+    # promptCachingMinChars: 1024
+    # toolSchemaOptimization: off
+    # toolDescriptionMaxChars: 240
     accounts:
       - label: Go #2
         apiKeyEnv: OPENCODE_API_KEY_2
@@ -193,6 +201,24 @@ fallbackChains:
 ```
 
 先在所有账户上尝试主模型；只有全部账户都因所选触发条件失败时才切换到链中的下一个模型（最多三次切换，拒绝循环）。400 请求错误、无效凭据和用户取消不会触发回退；含图片的请求会跳过纯文本模型。`midStreamRetryEnabled`（默认开启）会在首个有效输出前于下一个账户上重试中断、空或停滞的流；`firstTokenTimeoutMs`（默认 0，关闭）设置首输出超时。部分工具调用在完成前不会暴露给 DSH。请求日志、路由追踪和分析会把费用与 token 归属到实际服务的模型。
+
+### 外发密钥脱敏、提示词缓存与工具 Schema
+
+在 **设置 → OpenCode** 或 YAML 中配置：
+
+```yaml
+secretRedaction:
+  mode: redact                  # off（默认）| redact | block
+  notifyUser: true
+  customPatterns: ["tok_[A-Z]{3}\\d{2}"]
+  allowlist: ["keep-me"]
+promptCaching: auto             # auto（默认）| off
+promptCachingMinChars: 1024
+toolSchemaOptimization: safe    # off（默认）| safe | aggressive
+toolDescriptionMaxChars: 240
+```
+
+密钥脱敏在任何传输请求之前本地执行，不修改原始 DSH 消息，并跳过图像/文件块。内置规则覆盖 PEM 私钥、`sk-ant-*`/`sk-proj-*`/`sk-*`、GitHub token、AWS 密钥、Slack token 与 URL 凭据；自定义正则最多 32 条、每条 200 字符，拒绝嵌套量词、歧义重复/重叠无限量词与反向引用，单条消息扫描上限 256 KiB。Allowlist 使用精确值匹配。`redact` 按类型编号占位符（`[REDACTED:OPENAI_KEY#1]`）；`block` 不访问网络并以 `SECRET_DETECTED` 仅携带规则类型终止。静态配置中的无效规则会在设置页显示以便修正，运行时跳过；`/config` 对无效的脱敏/提示缓存/工具 Schema 值返回 400。提示词缓存仅用于 Claude 模型，已有 `cache_control` 会保留并计入四个断点上限。工具 Schema 优化使用 32 项 LRU 缓存相同输入，`off` 保持不变；Secret redaction 卡片中的本地测试按钮可预览脱敏结果而不发送任何请求。
 
 ## 常用指令
 

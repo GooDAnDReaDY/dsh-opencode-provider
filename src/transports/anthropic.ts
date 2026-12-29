@@ -47,11 +47,25 @@ function textOnly(content: readonly ContentBlock[]): string {
   return parts.join('')
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function inheritedCacheControl(value: unknown): unknown {
+  if (!isRecord(value)) return undefined
+  return value.cache_control
+}
+
+function withCacheControl(block: Record<string, unknown>, source: unknown): Record<string, unknown> {
+  const inherited = inheritedCacheControl(source)
+  return inherited === undefined ? block : { ...block, cache_control: inherited }
+}
+
 function contentParts(content: readonly ContentBlock[], images: ImageMap | undefined): Array<Record<string, unknown>> {
   const parts: Array<Record<string, unknown>> = []
   for (const block of content) {
     if (block.type === 'text') {
-      if (block.text !== '') parts.push({ type: 'text', text: block.text })
+      if (block.text !== '') parts.push(withCacheControl({ type: 'text', text: block.text }, block))
     } else if (block.type === 'image') {
       if (block.offloaded === true) {
         parts.push({ type: 'text', text: offloadPlaceholder(block.attachment) })
@@ -65,10 +79,10 @@ function contentParts(content: readonly ContentBlock[], images: ImageMap | undef
         parts.push({ type: 'text', text: offloadPlaceholder(block.attachment) })
         continue
       }
-      parts.push({
+      parts.push(withCacheControl({
         type: 'image',
         source: { type: 'base64', media_type: image.mediaType, data: image.base64 },
-      })
+      }, block))
     } else if (block.type === 'file') {
       parts.push({ type: 'text', text: filePlaceholder(block.attachment) })
     }
@@ -137,7 +151,7 @@ function buildAnthropicMessages(
       const blockMeta = meta[metaIndex] ?? {}
       metaIndex += 1
       if (block.type === 'text') {
-        if (block.text !== '') content.push({ type: 'text', text: block.text })
+        if (block.text !== '') content.push(withCacheControl({ type: 'text', text: block.text }, block))
       } else if (block.type === 'reasoning') {
         if (blockMeta.type === 'thinking' && typeof blockMeta.signature === 'string' && blockMeta.signature !== '') {
           content.push({ type: 'thinking', thinking: block.text, signature: blockMeta.signature })
@@ -145,12 +159,12 @@ function buildAnthropicMessages(
           content.push({ type: 'redacted_thinking', data: blockMeta.data })
         }
       } else if (block.type === 'tool-call') {
-        content.push({
+        content.push(withCacheControl({
           type: 'tool_use',
           id: block.id,
           name: block.name,
           input: toolInput(block.arguments),
-        })
+        }, block))
       }
     }
     const previous = messages.at(-1)
@@ -162,6 +176,61 @@ function buildAnthropicMessages(
     ...(system.length === 0 ? {} : { system: system.join('\n\n') }),
     messages,
   }
+}
+
+function countCacheControls(value: unknown): number {
+  if (Array.isArray(value)) return value.reduce((sum: number, entry) => sum + countCacheControls(entry), 0)
+  if (!isRecord(value)) return 0
+  let count = value.cache_control === undefined ? 0 : 1
+  for (const [key, entry] of Object.entries(value)) {
+    if (key === 'cache_control') continue
+    if (typeof entry === 'object' && entry !== null) count += countCacheControls(entry)
+  }
+  return count
+}
+
+function markCacheBlock(block: Record<string, unknown>): boolean {
+  if (block.cache_control !== undefined) return false
+  if (block.type === 'thinking' || block.type === 'redacted_thinking') return false
+  block.cache_control = { type: 'ephemeral' }
+  return true
+}
+
+function applyAnthropicPromptCache(
+  system: string | undefined,
+  messages: AnthropicMessage[],
+  tools: Array<Record<string, unknown>> | undefined,
+): unknown {
+  let count = countCacheControls({ messages, tools })
+  let systemField: unknown = system
+  const addBlock = (block: Record<string, unknown> | undefined): void => {
+    if (count >= 4 || block === undefined) return
+    if (markCacheBlock(block)) count += 1
+  }
+  if (system !== undefined && system !== '' && count < 4) {
+    const block: Record<string, unknown> = { type: 'text', text: system }
+    if (markCacheBlock(block)) {
+      count += 1
+      systemField = [block]
+    }
+  }
+  if (tools !== undefined && tools.length > 0) addBlock(tools.at(-1))
+  const indices = messages.length >= 2
+    ? [messages.length - 1, messages.length - 2]
+    : messages.length === 1 ? [0] : []
+  for (const index of indices) {
+    if (count >= 4) break
+    const message = messages[index]
+    if (message === undefined) continue
+    for (let blockIndex = message.content.length - 1; blockIndex >= 0; blockIndex -= 1) {
+      const block = message.content[blockIndex]
+      if (block !== undefined && block.type !== 'thinking' && block.type !== 'redacted_thinking') {
+        addBlock(block)
+        break
+      }
+    }
+  }
+  return systemField
 }
 
 export function buildAnthropicBody(
@@ -184,13 +253,20 @@ export function buildAnthropicBody(
     description: tool.description,
     input_schema: normalizeToolParameters(tool.parameters),
   }))
+  const promptChars = JSON.stringify({ system, messages, tools }).length
+  const cacheEnabled = config.promptCaching !== 'off'
+    && model.id.startsWith('claude')
+    && promptChars >= config.promptCachingMinChars
+  const systemField = cacheEnabled
+    ? applyAnthropicPromptCache(system, messages, tools)
+    : system
 
   return {
     model: options.model,
     max_tokens: maxTokens,
     messages,
     stream: true,
-    ...(system === undefined ? {} : { system }),
+    ...(systemField === undefined ? {} : { system: systemField }),
     ...(tools === undefined || tools.length === 0 ? {} : { tools }),
     ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
     ...(options.stop === undefined || options.stop.length === 0 ? {} : { stop_sequences: options.stop }),
@@ -226,9 +302,22 @@ interface AnthropicEvent {
     partial_json?: string
     stop_reason?: string
   }
-  usage?: { output_tokens?: number }
+  usage?: AnthropicUsage
   error?: { type?: string; message?: string }
 }
+
+function mergeUsage(base: AnthropicUsage | undefined, next: AnthropicUsage): AnthropicUsage {
+  const merged: AnthropicUsage = { ...base }
+  if (typeof next.input_tokens === 'number') merged.input_tokens = next.input_tokens
+  if (typeof next.output_tokens === 'number') merged.output_tokens = next.output_tokens
+  if (typeof next.cache_creation_input_tokens === 'number') {
+    merged.cache_creation_input_tokens = next.cache_creation_input_tokens
+  }
+  if (typeof next.cache_read_input_tokens === 'number') {
+    merged.cache_read_input_tokens = next.cache_read_input_tokens
+  }
+  return merged
+ }
 
 interface LiveBlock {
   dshIndex: number
@@ -294,7 +383,9 @@ export async function* parseAnthropicStream(
         )
     }
     if (event.type === 'message_start') {
-      inputUsage = event.message?.usage
+      if (event.message?.usage !== undefined) {
+        inputUsage = mergeUsage(inputUsage, event.message.usage)
+      }
       continue
     }
     if (event.type === 'content_block_start' && event.index !== undefined) {
@@ -399,7 +490,10 @@ export async function* parseAnthropicStream(
     }
     if (event.type === 'message_delta') {
       if (typeof event.delta?.stop_reason === 'string') stopReason = event.delta.stop_reason
-      if (typeof event.usage?.output_tokens === 'number') outputTokens = event.usage.output_tokens
+      if (event.usage !== undefined) {
+        if (typeof event.usage.output_tokens === 'number') outputTokens = event.usage.output_tokens
+        inputUsage = mergeUsage(inputUsage, event.usage)
+      }
       continue
     }
     if (event.type === 'message_stop') {

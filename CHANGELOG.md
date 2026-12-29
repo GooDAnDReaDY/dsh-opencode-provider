@@ -1,3 +1,13 @@
+## 0.5.59 (2026-12-29)
+
+### Added
+- **Outbound secret redaction (#258)**: opt-in `secretRedaction.mode` (`off` default, `redact`, `block`) with `notifyUser`; built-in linear patterns for PEM private keys, token prefixes (`sk-ant-*`, `sk-proj-*`, `sk-*`, GitHub, AWS, Slack) and URL credentials; validated custom regex and exact allowlist; immutable system/message/tool-result processing skipping image/file blocks with deterministic `[REDACTED:TYPE#N]` placeholders; block mode stops locally with `LlmError` code `SECRET_DETECTED` and rule types only; request logs store only `redactedCount`/`ruleTypes`; Settings card with local preview test and EN/ZH locales; composer notice when `notifyUser` is on.
+- **Anthropic prompt caching (#240)**: `promptCaching` (`auto` default for Claude models, `off`) and `promptCachingMinChars` (1024); up to four ephemeral `cache_control` breakpoints (system, tools, last eligible blocks of recent messages) while preserving existing upstream markers; SSE cache usage merged from `message_start`/`message_delta`; separate cacheRead (gateway or 0.1× input) and cacheWrite (gateway `cache.write` or 1.25× input) pricing; analytics `cacheHitRate`/`estimatedSavingsUsd` and Prompt cache UI block.
+- **Tool schema optimization (#249)**: `toolSchemaOptimization` (`off` default, `safe`, `aggressive`) and `toolDescriptionMaxChars` (240); safe deterministic key sorting, `$schema`/`$id`/empty description/redundant title cleanup and whitespace collapse; aggressive description truncation keeping the first sentence and enum lists; validation keywords preserved; 32-entry LRU cache; request-log/analytics `toolSchemaSavedChars`/`toolSchemaSavedTokens`.
+
+### Fixed
+- Audit remediation (#278–#281): custom regex validation rejects alternating/overlapping unbounded quantifiers and backreferences (`ambiguous-repetition`, EN/ZH error); `/config` rejects invalid redaction/prompt-caching/tool-schema shapes and enums with 400 instead of coercion; invalid static custom patterns stay visible in `/state`/Settings while runtime skips them and caps execution at 32; secret-redaction preview has theme-only `.oc-pre` styling and clears stale results on edits. README EN/RU/ZH, DESIGN, OpenAPI and plan synced; 300 tests.
+
 ## 0.5.58 (2026-12-29)
 
 ### Added

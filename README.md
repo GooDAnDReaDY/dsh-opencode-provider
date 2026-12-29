@@ -95,11 +95,14 @@ graph LR
 - **Mid-stream recovery**: when a stream breaks, returns an empty response, emits a retriable SSE error (`overloaded_error`, `rate_limit_error`, `api_error`, `server_error`) or stalls before the first useful output, the request is retried on the next healthy account and the targeted model. A partial first tool call is held back and never delivered to DSH. After any useful text, reasoning or valid tool call has been emitted, retries are forbidden. `midStreamRetryEnabled` (default on) controls this and `firstTokenTimeoutMs` (default 0 = off) adds a first-output deadline.
 - **Cross-model fallback**: optional `fallbackChains` with `fallbackEnabled` and `fallbackOn` (`rate_limit`, `quota`, `server_error`, `timeout`) switch to the next model after every account of the current model fails. Up to three transitions are tried, cycles are rejected, and text-only models are skipped for image requests. The cascade rebuilds the request for the target transport and records the actual served model.
 - **Cross-transport message sanitizer**: history is normalized for every target transport — orphan tool results become safe user text, unclosed tool calls receive `[tool execution interrupted]` results, foreign unsigned thinking blocks are dropped, empty text blocks and duplicate same-role messages are merged, and tool-call ids are normalized for Anthropic and Google.
+- **Outbound secret redaction**: optional `secretRedaction.mode` (`off` default, `redact`, `block`) with `notifyUser`. Scans system text, message text and tool results (image/file blocks are skipped) for PEM private keys, common token prefixes and URL credentials, plus validated custom regexes and an exact allowlist. `redact` replaces matches with `[REDACTED:TYPE#N]`; `block` stops locally with `LlmError` code `SECRET_DETECTED` and rule types only. Request logs record only `redactedCount`/`ruleTypes`; Settings has a local pattern test, and `notifyUser` shows a composer notice.
+- **Prompt caching (Anthropic)**: `promptCaching` defaults to `auto` for Claude models with `promptCachingMinChars` 1024. The Anthropic builder adds up to four ephemeral `cache_control` breakpoints (system, tools, recent message blocks), preserving existing markers, and merges `cache_read_input_tokens`/`cache_creation_input_tokens` from `message_start` and `message_delta`. Analytics shows a Prompt cache block with hit rate and estimated savings; pricing bills cache reads at 0.1× and cache writes at 1.25× input unless the gateway provides explicit rates.
+- **Tool schema optimization**: `toolSchemaOptimization` (`off` default, `safe`, `aggressive`) and `toolDescriptionMaxChars` (240). Safe mode removes `$schema`/`$id`, collapses whitespace, drops empty descriptions and redundant titles, and sorts keys deterministically; aggressive mode also truncates descriptions while keeping the first sentence and enum lists. Validation keywords are preserved, results are LRU-cached (32), and request-log/analytics report `toolSchemaSavedChars`/`toolSchemaSavedTokens`.
 - **Per-account quotas**: each account row shows its own 5-hour / weekly / monthly usage, the active account drives the sidebar and quota panel, and the panel lists every account side by side.
 - **Per-account runway**: estimates time to exhaustion from the average burn rate of each window and marks the first window projected to run out before its reset; approximate because the API exposes only the current percentage and reset time.
 - **Model → account rules**: first matching glob pins a preferred account for that model; the other accounts remain fallbacks if it fails or is cooling.
 - **Per-model overrides**: context window and output cap can be changed per model in Settings; `0` omits the output cap for that model.
-- **Request heatmap** in the quota panel: a Monday-first weekday × hour grid in local time, plus a 24-hour aggregate strip underneath. Selectors switch between all requests, any single model, and any single account. A per-account table shows requests, errors and average latency/TTFT. The adapter appends request metadata `{at, provider, model, purpose?, account, reason, ok, latencyMs, ttftMs?, error?, attempts?, requestedModel?, retryReason?, session?, inputTokens?, outputTokens?, cacheReadTokens?, cacheWriteTokens?}` to `~/.dsh/storages/dsh-opencode/requests.jsonl`; no prompt, response or key is stored. Auxiliary `session-title`/`compaction` calls are excluded from the heatmap and exact duplicate records collapse. The log compacts at 2 MB to the newest 5000 lines. Collection starts with this build — the projection cache only has `lastPromptAt`, not per-request timestamps.
+- **Request heatmap** in the quota panel: a Monday-first weekday × hour grid in local time, plus a 24-hour aggregate strip underneath. Selectors switch between all requests, any single model, and any single account. A per-account table shows requests, errors and average latency/TTFT. The adapter appends request metadata `{at, provider, model, purpose?, account, reason, ok, latencyMs, ttftMs?, error?, attempts?, requestedModel?, retryReason?, session?, inputTokens?, outputTokens?, cacheReadTokens?, cacheWriteTokens?, redactedCount?, ruleTypes?, toolSchemaSavedChars?, toolSchemaSavedTokens?}` to `~/.dsh/storages/dsh-opencode/requests.jsonl`; no prompt, response, key or detected secret value is stored. Auxiliary `session-title`/`compaction` calls are excluded from the heatmap and exact duplicate records collapse. The log compacts at 2 MB to the newest 5000 lines. Collection starts with this build — the projection cache only has `lastPromptAt`, not per-request timestamps.
 - **Stable `x-opencode-session`** derived from the durable session id, so retries and every turn of a conversation reuse the same routing key.
 - **Live catalog** from `/v1/models` with a generated `models.dev` fallback.
 - **Proxy modes**: live `proxyMode` (`system`, `direct` or `custom`) controls inference, model discovery and usage checks. `system` follows the host `HTTP_PROXY`/`HTTPS_PROXY` environment; `direct` forces direct connections regardless of proxy environment; `custom` uses `proxyUrl` (HTTP, HTTPS or SOCKS5) with a reusable dispatcher. Default behavior is unchanged: empty `proxyUrl` inherits the host/system proxy and `proxyUrl: ""` does not mean direct; older configs with a non-empty `proxyUrl` remain custom. `proxyUsername` and a password in the credential service add Basic auth for HTTP and SOCKS5; passwords are never returned to the browser. With `system`, `opencode.ai` can also be added to `NO_PROXY` to bypass the host proxy.
@@ -113,12 +116,12 @@ graph LR
 - **One-click plugin update** in Settings → OpenCode: current/latest version, an update badge, and an **Update now** button that installs the exact npm version through the DSH CLI and asks for a restart. The host endpoint is `GET/POST /dsh-opencode/update`; the POST is loopback-only (a LAN Web profile shows the local-only hint).
 - **Plan-aware Go picker**: hides models outside the Go table unless turned off; descriptions carry `Go`, `Console` or `FREE`.
 - **Request-wide image budget** (newest images win, oldest become an omitted placeholder), inline images in tool results on all transports including OpenAI Chat, and **object-root tool-schema normalization** for MCP/third-party tools.
-- **Usage analytics dashboard** in the quota panel: KPI cards (requests, tokens, success, input/output, reasoning, cache, TTFT, latency, errors), a 7/30/90 selector, and Models / Days / Sessions tables. Success and error cards show `—`: the local projection does not expose failed attempts or reasoning tokens.
+- **Usage analytics dashboard** in the quota panel: KPI cards (requests, tokens, success, input/output, reasoning, cache, TTFT, latency, errors), a 7/30/90 selector, and Models / Days / Sessions tables. Success and error cards show `—`: the local projection does not expose failed attempts or reasoning tokens. A **Prompt cache** block shows `cacheHitRate = cacheRead / (input + cacheRead + cacheWrite)` and estimated savings (`estimatedSavingsUsd`); tool-schema savings are aggregated from request-log records.
 - **Fallback-aware analytics**: successful requests record actual model, requested model, session and token usage in the request log; when available, the analytics dashboard attributes fallback tokens and cost to the model that actually served each request and keeps the leftover projection total on the session's last-used model.
 - **Usage by model** from the local session projection cache: sessions and tokens per OpenCode model. Only numeric metadata is read; titles and message content stay local.
 - **On-screen indicators off by default**: All UI badges, buttons and ambient alerts (`usageDisplay` in sidebar footer, `showSwitchNotice` under composer) are initially disabled. Enable them in Settings → OpenCode.
 - **Browser UI**:
-  - **Settings → OpenCode**: key status, paste/import/clear, quota bars, accounts, model allowlist, per-model transport overrides, connection settings.
+  - **Settings → OpenCode**: key status, paste/import/clear, quota bars, accounts, model allowlist, per-model transport overrides, connection settings, outbound secret redaction with a local pattern test, prompt caching and tool-schema optimization.
   - **Sidebar quota card** (`Off` by default; enable in Settings → OpenCode): a ring with the active account and the highest window, then 5-hour / weekly / monthly rows with remaining quota, reset countdown and bars; clicking opens the full quota panel in the center column. The panel scrolls internally, so the heatmap and usage table below the fold stay reachable.
   - **Cost** is shown only by DSH's native cost display; the plugin does not add a second composer pill.
   - Model price badges in the settings page; the OpenCode auth-entry field autocompletes from `auth.json`.
@@ -196,6 +199,11 @@ Open **Settings → OpenCode → Sidebar** and choose **Quota display: Auto / Al
     # fallbackChains: { "gpt-6-luna": ["claude-haiku-5-5"] }
     # midStreamRetryEnabled: true
     # firstTokenTimeoutMs: 0
+    # secretRedaction: { mode: off, notifyUser: true, customPatterns: [], allowlist: [] }
+    # promptCaching: auto
+    # promptCachingMinChars: 1024
+    # toolSchemaOptimization: off
+    # toolDescriptionMaxChars: 240
     # contextWindowOverrides: { model-id: 65536 }
     # maxOutputTokens: 32768
     accounts:
@@ -256,6 +264,26 @@ The primary model is tried first across all accounts. Only when every account fa
 
 `midStreamRetryEnabled` (default `true`) retries a broken, empty or stalled stream before any useful output on the next account, even when the account rotation happens inside the same model; `firstTokenTimeoutMs` (default `0`, disabled) aborts and retries a stream that produced no useful output within the deadline. Partial tool calls are never exposed before completion. The request log and routing trace record the actual model and the requested model, and the analytics panel attributes fallback tokens and cost to the model that actually served them.
 
+### Outbound secret redaction, prompt caching and tool schemas
+
+Configure the release-2 safety and token-efficiency features in **Settings → OpenCode** or YAML:
+
+```yaml
+secretRedaction:
+  mode: redact                  # off (default) | redact | block
+  notifyUser: true
+  customPatterns: ["tok_[A-Z]{3}\\d{2}"]
+  allowlist: ["keep-me"]
+promptCaching: auto             # auto (default) | off
+promptCachingMinChars: 1024
+toolSchemaOptimization: safe    # off (default) | safe | aggressive
+toolDescriptionMaxChars: 240
+```
+
+Secret redaction runs locally before any transport request. Built-in patterns cover PEM private keys, `sk-ant-*`/`sk-proj-*`/`sk-*`, GitHub tokens, AWS keys, Slack tokens and URL credentials; custom regexes are limited to 32 patterns and 200 characters each, with nested quantifiers, ambiguous repetition/overlapping unbounded quantifiers and backreferences rejected and custom scans capped at 256 KiB per message. Allowlist entries match exact values. Redaction keeps the original DSH request immutable, skips image/file blocks, and numbers placeholders per rule type (`[REDACTED:OPENAI_KEY#1]`). Block mode never calls the network and throws `SECRET_DETECTED` with rule types only. Request logs store counts and rule types, never values; `notifyUser` adds a non-blocking composer notice. Invalid patterns in static config remain visible in Settings so they can be fixed, while runtime skips them; `/config` rejects invalid redaction/prompt-caching/tool-schema values with 400.
+
+Anthropic caching applies only to Claude models. Existing upstream `cache_control` markers are preserved and counted toward the four-breakpoint limit; prompts smaller than `promptCachingMinChars` are not marked. Tool schema optimization runs before the transport builders and caches identical inputs in a 32-entry LRU; `off` leaves declarations unchanged. The local test button in the Secret redaction card previews redaction with the current draft patterns without sending any request.
+
 ### Request heatmap
 
 The quota panel has a **Request heatmap**: rows are Monday–Sunday, columns are local-time hours, and each cell counts calls made through this adapter (including tool-loop steps and `Test connection`). Auxiliary `session-title` and `compaction` calls are excluded, and exact duplicate records collapse; tool-loop steps are separate adapter requests, so one chat message is not necessarily one cell. Hover a cell to see the exact count. A 24-hour strip below the grid aggregates the same window by hour across all days, so the daily shape stays readable even when the grid is sparse. When more than one model or account has traffic, selectors switch the grid and strip to a single model or account; each option shows its total. The data is append-only metadata in `~/.dsh/storages/dsh-opencode/requests.jsonl`; it never includes prompts, responses or keys. Because the local projection cache stores only the last prompt time per session, the heatmap starts collecting with this build and grows as you use the plugin.
@@ -269,7 +297,8 @@ Open **Settings → OpenCode**:
 - **Accounts** — add extra accounts by credential reference, set each account's key from the page, see whether it is configured, pin one, or return to automatic rotation. **Import all from auth.json** copies every OpenCode key into its own credential ref and adds an account for it; **Check all accounts** refreshes the per-account quota/health rows.
 - **Models** — search, refresh the live catalog, uncheck models to build an allowlist, override the wire transport per model, and see each model's input/output price plus its Go request estimate (`Go 34.7K/5h`). Hover the estimate for the full Go / Go Plus monthly allowance and 5h/week/month request counts; expand **Subscription limits** for a table of every model with both plans.
 - **Model fallback** — enable cross-model fallback, choose the trigger classes and edit primary → fallback chains with cycle and unknown-model validation; inline errors block saving.
-- **Connection** — API bases, usage endpoint, timeouts, output cap, context override, stream retry toggle and first-token deadline. The OpenCode auth-entry field autocompletes from the keys present in `auth.json`.
+- **Secret redaction** — choose `Off` / `Redact` / `Block`, toggle the composer notification, edit custom regexes and allowlist entries, and run a local pattern test with a preview.
+- **Connection** — API bases, usage endpoint, timeouts, output cap, context override, stream retry toggle, first-token deadline, prompt caching with minimum prompt length, and tool-schema optimization mode/description limit. The OpenCode auth-entry field autocompletes from the keys present in `auth.json`.
 - **Sidebar** — quota display mode `Auto` / `Always` / `Off`. The card refreshes after saving and every 60 seconds while enabled.
 - **Plugin update** — current/latest version, update badge, and **Update now**. It installs the exact registry version through the normal `dsh plugin add` path, blocks a second click while installing, and reports when DSH must be restarted.
 - **Routing** — sticky account per conversation and the free fallback model used after a Go quota error. The quota panel shows the last routing decisions with their reason.
@@ -292,7 +321,7 @@ The update is blocked while another update is running, never uses `--force`, and
 
 ![OpenCode quota and analytics panel](media/visual-verification.png)
 
-Visual verification of the 0.5.58 candidate in the DSH Web test profile (light theme): OpenCode settings overview, an enabled cross-model fallback chain, the cycle validation error, and the Connection stream retry / first-token timeout fields.
+Visual verification of the 0.5.59 candidate in the DSH Web test profile (light theme): outbound secret redaction with a local preview result, the ReDoS ambiguous-pattern validation error, Connection prompt caching and tool-schema optimization fields, and the Usage analytics Prompt cache hit-rate / savings block.
 
 ## Command
 

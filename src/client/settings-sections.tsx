@@ -4,11 +4,18 @@
  * card takes the page scope object; the other two take explicit props.
  */
 
+import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 
 import type { FallbackTrigger } from '../config.ts'
+import { redactText, validateCustomPatterns } from '../secret-redactor.ts'
 import type { HostState } from './api.ts'
-import { validateFallbackDraft, type Draft } from './settings-draft.ts'
+import {
+  parseSecretList,
+  secretPatternErrorKey,
+  validateFallbackDraft,
+  type Draft,
+} from './settings-draft.ts'
 import { Field } from './settings-widgets.tsx'
 import { keyStatusClass, keyStatusLabel } from './settings-labels.ts'
 
@@ -390,6 +397,127 @@ export function FallbackCard({
   )
 }
 
+export function SecretRedactionCard({
+  t,
+  draft,
+  update,
+}: {
+  t: T
+  draft: Draft
+  update: (patch: Partial<Draft>) => void
+}): ReactNode {
+  const [sample, setSample] = useState('')
+  const [result, setResult] = useState<{ text: string; count: number; rules: string[] } | null>(null)
+  const patterns = parseSecretList(draft.secretRedactionCustomPatterns)
+  const allowlist = parseSecretList(draft.secretRedactionAllowlist)
+  const patternError = validateCustomPatterns(patterns)
+  useEffect(() => {
+    setResult(null)
+  }, [
+    sample,
+    draft.secretRedactionMode,
+    draft.secretRedactionCustomPatterns,
+    draft.secretRedactionAllowlist,
+  ])
+  return (
+    <section className="oc-card">
+      <h3 className="oc-card-title">{t('secretRedaction')}</h3>
+      <p className="oc-hint">{t('secretRedactionHint')}</p>
+      <label className="oc-field">
+        <span className="oc-label">{t('secretRedactionMode')}</span>
+        <select
+          className="oc-select"
+          value={draft.secretRedactionMode}
+          onChange={(event) => update({ secretRedactionMode: event.target.value as Draft['secretRedactionMode'] })}
+        >
+          <option value="off">{t('secretRedactionModeOff')}</option>
+          <option value="redact">{t('secretRedactionModeRedact')}</option>
+          <option value="block">{t('secretRedactionModeBlock')}</option>
+        </select>
+        <span className="oc-hint">{t('secretRedactionModeHint')}</span>
+      </label>
+      <label className="oc-row">
+        <input
+          type="checkbox"
+          checked={draft.secretRedactionNotifyUser}
+          disabled={draft.secretRedactionMode === 'off'}
+          onChange={(event) => update({ secretRedactionNotifyUser: event.target.checked })}
+        />
+        <span>{t('secretRedactionNotifyUser')}</span>
+      </label>
+      <p className="oc-hint">{t('secretRedactionNotifyUserHint')}</p>
+      <label className="oc-field">
+        <span className="oc-label">{t('secretRedactionCustomPatterns')}</span>
+        <textarea
+          className="oc-input"
+          rows={3}
+          aria-label={t('secretRedactionCustomPatterns')}
+          placeholder={t('secretRedactionCustomPatternsPlaceholder')}
+          value={draft.secretRedactionCustomPatterns}
+          onChange={(event) => update({ secretRedactionCustomPatterns: event.target.value })}
+        />
+        <span className="oc-hint">{t('secretRedactionCustomPatternsHint')}</span>
+        {patternError === undefined
+          ? null
+          : <span className="oc-error" role="alert">{t(secretPatternErrorKey(patternError))}</span>}
+      </label>
+      <label className="oc-field">
+        <span className="oc-label">{t('secretRedactionAllowlist')}</span>
+        <textarea
+          className="oc-input"
+          rows={2}
+          aria-label={t('secretRedactionAllowlist')}
+          placeholder={t('secretRedactionAllowlistPlaceholder')}
+          value={draft.secretRedactionAllowlist}
+          onChange={(event) => update({ secretRedactionAllowlist: event.target.value })}
+        />
+        <span className="oc-hint">{t('secretRedactionAllowlistHint')}</span>
+      </label>
+      <div className="oc-field">
+        <span className="oc-label">{t('secretRedactionTest')}</span>
+        <textarea
+          className="oc-input"
+          rows={2}
+          aria-label={t('secretRedactionTest')}
+          placeholder={t('secretRedactionTestPlaceholder')}
+          value={sample}
+          onChange={(event) => setSample(event.target.value)}
+        />
+        <span className="oc-actions">
+          <button
+            type="button"
+            className="oc-button"
+            disabled={patternError !== undefined}
+            onClick={() => {
+              const preview = redactText(sample, {
+                mode: 'redact',
+                notifyUser: false,
+                customPatterns: patterns,
+                allowlist,
+              })
+              setResult({ text: preview.text, count: preview.redactedCount, rules: [...preview.ruleTypes] })
+            }}
+          >
+            {t('secretRedactionTestButton')}
+          </button>
+        </span>
+        {result === null
+          ? null
+          : (
+            <>
+              <span className="oc-hint">
+                {t('secretRedactionTestResult')
+                  .replace('{count}', String(result.count))
+                  .replace('{rules}', result.rules.length === 0 ? '—' : result.rules.join(', '))}
+              </span>
+              <pre className="oc-pre">{result.text}</pre>
+            </>
+          )}
+      </div>
+    </section>
+  )
+}
+
 export function AdvancedCard({ t, draft, update, state, proxyPassword, setProxyPassword, proxyBusy, storeProxyPassword, removeProxyPassword }: AdvancedCardProps): ReactNode {
   return (
     <>
@@ -491,6 +619,45 @@ export function AdvancedCard({ t, draft, update, state, proxyPassword, setProxyP
             hint={t('firstTokenTimeoutMsHint')}
             value={draft.firstTokenTimeoutMs}
             onChange={(value) => update({ firstTokenTimeoutMs: value })}
+          />
+          <label className="oc-field">
+            <span className="oc-label">{t('promptCaching')}</span>
+            <select
+              className="oc-select"
+              value={draft.promptCaching}
+              onChange={(event) => update({ promptCaching: event.target.value as Draft['promptCaching'] })}
+            >
+              <option value="auto">{t('promptCachingAuto')}</option>
+              <option value="off">{t('promptCachingOff')}</option>
+            </select>
+            <span className="oc-hint">{t('promptCachingHint')}</span>
+          </label>
+          <Field
+            label={t('promptCachingMinChars')}
+            type="number"
+            hint={t('promptCachingMinCharsHint')}
+            value={draft.promptCachingMinChars}
+            onChange={(value) => update({ promptCachingMinChars: value })}
+          />
+          <label className="oc-field">
+            <span className="oc-label">{t('toolSchemaOptimization')}</span>
+            <select
+              className="oc-select"
+              value={draft.toolSchemaOptimization}
+              onChange={(event) => update({ toolSchemaOptimization: event.target.value as Draft['toolSchemaOptimization'] })}
+            >
+              <option value="off">{t('toolSchemaOptimizationOff')}</option>
+              <option value="safe">{t('toolSchemaOptimizationSafe')}</option>
+              <option value="aggressive">{t('toolSchemaOptimizationAggressive')}</option>
+            </select>
+            <span className="oc-hint">{t('toolSchemaOptimizationHint')}</span>
+          </label>
+          <Field
+            label={t('toolDescriptionMaxChars')}
+            type="number"
+            hint={t('toolDescriptionMaxCharsHint')}
+            value={draft.toolDescriptionMaxChars}
+            onChange={(value) => update({ toolDescriptionMaxChars: value })}
           />
         </div>
       </section>

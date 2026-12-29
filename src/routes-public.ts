@@ -1,4 +1,14 @@
-import type { CommandLocale, FallbackTrigger, ProxyMode, ResolvedConfig, TransportId, UsageDisplay } from './config.ts'
+import type {
+  CommandLocale,
+  FallbackTrigger,
+  PromptCachingMode,
+  ProxyMode,
+  ResolvedSecretRedaction,
+  ResolvedConfig,
+  ToolSchemaOptimization,
+  TransportId,
+  UsageDisplay,
+} from './config.ts'
 
 export interface PublicConfig {
   apiKeyEnv: string
@@ -47,6 +57,11 @@ export interface PublicConfig {
   fallbackOn: readonly FallbackTrigger[]
   midStreamRetryEnabled: boolean
   firstTokenTimeoutMs: number
+  secretRedaction: ResolvedSecretRedaction
+  promptCaching: PromptCachingMode
+  promptCachingMinChars: number
+  toolSchemaOptimization: ToolSchemaOptimization
+  toolDescriptionMaxChars: number
 }
 
 export function publicConfig(config: ResolvedConfig): PublicConfig {
@@ -103,6 +118,16 @@ export function publicConfig(config: ResolvedConfig): PublicConfig {
     fallbackOn: config.fallbackOn,
     midStreamRetryEnabled: config.midStreamRetryEnabled,
     firstTokenTimeoutMs: config.firstTokenTimeoutMs,
+    secretRedaction: {
+      mode: config.secretRedaction.mode,
+      notifyUser: config.secretRedaction.notifyUser,
+      customPatterns: [...config.secretRedaction.customPatterns],
+      allowlist: [...config.secretRedaction.allowlist],
+    },
+    promptCaching: config.promptCaching,
+    promptCachingMinChars: config.promptCachingMinChars,
+    toolSchemaOptimization: config.toolSchemaOptimization,
+    toolDescriptionMaxChars: config.toolDescriptionMaxChars,
   }
 }
 

@@ -272,10 +272,16 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
       errorJson(res, 403, 'cross-origin request refused', 'FORBIDDEN')
       return
     }
-    const enabled = deps.config().showSwitchNotice === true
+    const config = deps.config()
+    const switchEnabled = config.showSwitchNotice === true
+    const redactionEnabled = config.secretRedaction.mode !== 'off' && config.secretRedaction.notifyUser
+    const enabled = switchEnabled || redactionEnabled
     json(res, 200, {
       enabled,
-      events: enabled ? deps.adapter.routingTrace() : [],
+      switchEnabled,
+      redactionEnabled,
+      events: switchEnabled ? deps.adapter.routingTrace() : [],
+      redactions: redactionEnabled ? deps.adapter.redactionTrace() : [],
     })
   })
 
