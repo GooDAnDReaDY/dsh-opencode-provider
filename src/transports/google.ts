@@ -11,8 +11,10 @@ import {
 import type { EffectiveModel } from '../catalog.ts'
 import { effectiveMaxTokens } from '../catalog.ts'
 import type { ResolvedConfig } from '../config.ts'
+import { classifyStreamError } from '../errors.ts'
 import { filePlaceholder } from '../files.ts'
 import { offloadPlaceholder, type ImageMap } from '../images.ts'
+import { sanitizeMessages } from '../messages.ts'
 import { normalizeToolParameters } from '../tool-schema.ts'
 import { sseData } from './sse.ts'
 import { toolCallName } from './tool-call.ts'
@@ -68,14 +70,24 @@ function buildContents(options: GenerateOptions, images?: ImageMap): {
   const contents: Array<Record<string, unknown>> = []
   const toolNames = new Map<string, string>()
 
-  for (const message of options.messages) {
+  const pushContent = (role: 'user' | 'model', parts: Array<Record<string, unknown>>): void => {
+    if (parts.length === 0) return
+    const previous = contents.at(-1)
+    if (previous !== undefined && previous.role === role && Array.isArray(previous.parts)) {
+      previous.parts.push(...parts)
+      return
+    }
+    contents.push({ role, parts })
+  }
+
+  for (const message of sanitizeMessages(options.messages, 'google')) {
     if (message.role === 'system' || message.role === 'developer') {
       const text = textOnly(message.content)
       if (text !== '') system.push(text)
       continue
     }
     if (message.role === 'user') {
-      contents.push({ role: 'user', parts: userParts(message.content, images) })
+      pushContent('user', userParts(message.content, images))
       continue
     }
     if (message.role === 'tool') {
@@ -90,7 +102,7 @@ function buildContents(options: GenerateOptions, images?: ImageMap): {
       for (const block of message.content) {
         if (block.type === 'image') parts.push(...imageParts(block, images))
       }
-      contents.push({ role: 'user', parts })
+      pushContent('user', parts)
       continue
     }
     const parts: Array<Record<string, unknown>> = []
@@ -120,7 +132,7 @@ function buildContents(options: GenerateOptions, images?: ImageMap): {
         ...(signature === undefined ? {} : { thoughtSignature: signature }),
       })
     }
-    if (parts.length > 0) contents.push({ role: 'model', parts })
+    if (parts.length > 0) pushContent('model', parts)
   }
 
   return {
@@ -229,10 +241,11 @@ export async function* parseGoogleStream(
       continue
     }
     if (chunk.error !== undefined && chunk.error !== null) {
-      throw new LlmError(
-        `OpenCode Gemini error: ${chunk.error.message ?? 'request failed'}`,
-        'PROVIDER_HTTP_ERROR',
-      )
+      throw classifyStreamError({ error: chunk.error })
+        ?? new LlmError(
+          `OpenCode Gemini error: ${chunk.error.message ?? 'request failed'}`,
+          'PROVIDER_HTTP_ERROR',
+        )
     }
     if (chunk.usageMetadata !== undefined) usage = mapUsage(chunk.usageMetadata)
 

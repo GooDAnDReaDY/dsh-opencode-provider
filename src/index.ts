@@ -83,6 +83,10 @@ export function apply(ctx: Context, config: Config): void {
     resolveAttachments: () => ctx.get('attachments'),
     fetchImpl: proxy.fetch,
     warn: (message) => ctx.logger('llm-opencode').warn(message),
+    debug: (message) => {
+      const logger = ctx.logger('llm-opencode') as { debug?: (text: string) => void }
+      logger.debug?.(message)
+    },
   })
   ctx.effect(() => () => { void proxy.dispose() })
 

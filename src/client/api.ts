@@ -1,4 +1,4 @@
-import type { ProxyMode, UsageDisplay } from '../config.ts'
+import type { FallbackTrigger, ProxyMode, UsageDisplay } from '../config.ts'
 import { CONSOLE_PROVIDER, GO_PROVIDER } from '../provider-ids.ts'
 import type { SubscriptionLimits } from '../subscription-limits.ts'
 import { getAdminToken } from './admin-token.ts'
@@ -48,15 +48,21 @@ export interface PublicConfig {
   showSidebarQuota: boolean
   showSwitchNotice: boolean
   userAgent: string
+  fallbackEnabled: boolean
+  fallbackChains: Readonly<Record<string, readonly string[]>>
+  fallbackOn: readonly FallbackTrigger[]
+  midStreamRetryEnabled: boolean
+  firstTokenTimeoutMs: number
 }
 
 export interface RoutingTraceRow {
   at: number
   provider: string
   model: string
+  requestedModel?: string
   account: string
   session?: string
-  reason: 'rule' | 'sticky' | 'pinned' | 'promoted' | 'default' | 'rotation' | 'quota-fallback'
+  reason: 'rule' | 'sticky' | 'pinned' | 'promoted' | 'default' | 'rotation' | 'quota-fallback' | 'model-fallback'
   fallback: boolean
   ok: boolean
   error?: string

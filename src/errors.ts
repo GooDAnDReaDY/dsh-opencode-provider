@@ -101,10 +101,23 @@ export function classifyResponseError(status: number, text: string, headers: Hea
   if (status === 429 || rateLimited) {
     return new LlmError(`OpenCode rate-limited the request: ${message}`, 'RATE_LIMIT', options)
   }
+  if (type === 'overloaded_error' || detail.includes('overloaded')) {
+    return new LlmError(`OpenCode upstream is overloaded: ${message}`, 'SERVER', options)
+  }
+  if (type === 'server_error' || type === 'api_error' || detail.includes('api_error') || detail.includes('server_error')) {
+    return new LlmError(`OpenCode upstream reported an API error: ${message}`, 'SERVER', options)
+  }
   if (status >= 500) {
     return new LlmError(`OpenCode gateway error (HTTP ${status}): ${message}`, 'SERVER', options)
   }
   return new LlmError(`OpenCode request failed (HTTP ${status}): ${message}`, 'PROVIDER_HTTP_ERROR', options)
+}
+
+const streamErrors = new WeakSet<Error>()
+
+/** True when the error came from an in-band SSE error event rather than a socket reset. */
+export function isStreamErrorEvent(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && streamErrors.has(error as Error)
 }
 
 /** Parse an in-band SSE error object, when a stream reports one. */
@@ -112,5 +125,7 @@ export function classifyStreamError(value: unknown, status = 200): LlmError | un
   if (typeof value !== 'object' || value === null) return undefined
   const record = value as Record<string, unknown>
   if (record.error === undefined || record.error === null) return undefined
-  return classifyResponseError(status, JSON.stringify(value), new Headers())
+  const classified = classifyResponseError(status, JSON.stringify(value), new Headers())
+  streamErrors.add(classified)
+  return classified
 }

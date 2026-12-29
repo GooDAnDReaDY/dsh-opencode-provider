@@ -1,4 +1,4 @@
-import type { CommandLocale, ProxyMode, ResolvedConfig, TransportId, UsageDisplay } from './config.ts'
+import type { CommandLocale, FallbackTrigger, ProxyMode, ResolvedConfig, TransportId, UsageDisplay } from './config.ts'
 
 export interface PublicConfig {
   apiKeyEnv: string
@@ -42,6 +42,11 @@ export interface PublicConfig {
   showSidebarQuota: boolean
   showSwitchNotice: boolean
   userAgent: string
+  fallbackEnabled: boolean
+  fallbackChains: Readonly<Record<string, readonly string[]>>
+  fallbackOn: readonly FallbackTrigger[]
+  midStreamRetryEnabled: boolean
+  firstTokenTimeoutMs: number
 }
 
 export function publicConfig(config: ResolvedConfig): PublicConfig {
@@ -93,6 +98,11 @@ export function publicConfig(config: ResolvedConfig): PublicConfig {
     showSidebarQuota: config.showSidebarQuota,
     showSwitchNotice: config.showSwitchNotice,
     userAgent: config.userAgent,
+    fallbackEnabled: config.fallbackEnabled,
+    fallbackChains: config.fallbackChains,
+    fallbackOn: config.fallbackOn,
+    midStreamRetryEnabled: config.midStreamRetryEnabled,
+    firstTokenTimeoutMs: config.firstTokenTimeoutMs,
   }
 }
 

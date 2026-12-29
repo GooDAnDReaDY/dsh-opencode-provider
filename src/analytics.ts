@@ -6,6 +6,7 @@ import { livePricingFor } from './catalog.ts'
 import { GENERATED_MODELS } from './models.generated.ts'
 import { priceUsage } from './pricing.ts'
 import { PLUGIN_PROVIDER_SET } from './provider-ids.ts'
+import { readRequestUsage, type RequestUsageRecord } from './request-log.ts'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const CACHE_TTL_MS = 60_000
@@ -205,9 +206,16 @@ export function aggregateSessions(
   days: number,
   now = Date.now(),
   pricingFor: (provider: string, model: string) => ReturnType<typeof livePricingFor> = livePricingFor,
+  usageRecords: readonly RequestUsageRecord[] = [],
 ): AnalyticsReport {
   const since = now - days * DAY_MS
   const models = new Map<string, ModelUsageRow>()
+  const usageBySession = new Map<string, RequestUsageRecord[]>()
+  for (const record of usageRecords) {
+    const list = usageBySession.get(record.session)
+    if (list === undefined) usageBySession.set(record.session, [record])
+    else list.push(record)
+  }
   const daysMap = new Map<string, {
     date: string
     sessions: number
@@ -255,58 +263,135 @@ export function aggregateSessions(
     if (at < since) continue
     matched += 1
 
-    const meta = GENERATED_MODELS[model]
-    const livePricing = pricingFor(provider, model)
-    const priced = meta !== undefined || livePricing !== undefined
-    const free = meta?.free === true
-    const partial = cacheWrite > 0 || !priced
-    const cost = !free && priced
-      ? livePricing !== undefined
-        ? priceUsage(livePricing, { input, output, cacheRead }, at)
-        : meta !== undefined
-          ? (input * meta.cost.input + output * meta.cost.output + cacheRead * meta.cost.cacheRead) / 1_000_000
-          : 0
-      : 0
-
-    const key = `${provider}/${model}`
-    let row = models.get(key)
-    if (row === undefined) {
-      row = {
-        provider,
-        model,
-        sessions: 0,
-        turns: 0,
-        steps: 0,
-        inputTokens: 0,
-        outputTokens: 0,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-        cost: 0,
-        priced,
-        partial,
-        free,
-        llmMs: 0,
-        ttftMs: 0,
-        ttftSteps: 0,
-        decodeMs: 0,
-      }
-      models.set(key, row)
+    interface ModelBucket {
+      provider: string
+      model: string
+      input: number
+      output: number
+      cacheRead: number
+      cacheWrite: number
     }
+    const buckets = new Map<string, ModelBucket>()
+    const bucketFor = (bucketProvider: string, bucketModel: string): ModelBucket => {
+      const bucketKey = `${bucketProvider}/${bucketModel}`
+      let bucket = buckets.get(bucketKey)
+      if (bucket === undefined) {
+        bucket = { provider: bucketProvider, model: bucketModel, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+        buckets.set(bucketKey, bucket)
+      }
+      return bucket
+    }
+    const records = session.id === undefined ? [] : usageBySession.get(session.id) ?? []
+    if (records.length === 0) {
+      const bucket = bucketFor(provider, model)
+      bucket.input = input
+      bucket.output = output
+      bucket.cacheRead = cacheRead
+      bucket.cacheWrite = cacheWrite
+    } else {
+      const logged = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+      for (const record of records) {
+        const bucket = bucketFor(record.provider, record.model)
+        bucket.input += record.inputTokens
+        bucket.output += record.outputTokens
+        bucket.cacheRead += record.cacheReadTokens
+        bucket.cacheWrite += record.cacheWriteTokens
+        logged.input += record.inputTokens
+        logged.output += record.outputTokens
+        logged.cacheRead += record.cacheReadTokens
+        logged.cacheWrite += record.cacheWriteTokens
+      }
+      const metrics = ['input', 'output', 'cacheRead', 'cacheWrite'] as const
+      const projected = { input, output, cacheRead, cacheWrite }
+      const leftover = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+      for (const metric of metrics) {
+        if (logged[metric] <= 0) {
+          leftover[metric] = projected[metric]
+        } else if (logged[metric] <= projected[metric]) {
+          leftover[metric] = projected[metric] - logged[metric]
+        } else {
+          const scale = projected[metric] / logged[metric]
+          for (const bucket of buckets.values()) bucket[metric] *= scale
+        }
+      }
+      if (leftover.input + leftover.output + leftover.cacheRead + leftover.cacheWrite > 0) {
+        const primaryBucket = bucketFor(provider, model)
+        primaryBucket.input += leftover.input
+        primaryBucket.output += leftover.output
+        primaryBucket.cacheRead += leftover.cacheRead
+        primaryBucket.cacheWrite += leftover.cacheWrite
+      }
+    }
+    const bucketList = [...buckets.values()]
+      .filter((bucket) => bucket.input + bucket.output + bucket.cacheRead + bucket.cacheWrite > 0)
+    const primaryKey = `${provider}/${model}`
+    const primaryBucket = bucketList.find((bucket) => `${bucket.provider}/${bucket.model}` === primaryKey)
+      ?? bucketList[0]
     const steps = session.stats?.steps ?? 0
     const ttftSteps = session.stats?.ttftSteps ?? 0
-    row.sessions += 1
-    row.turns += session.stats?.turns ?? 0
-    row.steps += steps
-    row.inputTokens += input
-    row.outputTokens += output
-    row.cacheReadTokens += cacheRead
-    row.cacheWriteTokens += cacheWrite
-    row.llmMs += session.stats?.llmMs ?? 0
-    row.ttftMs += session.stats?.ttftMs ?? 0
-    row.ttftSteps += ttftSteps
-    row.decodeMs += session.stats?.decodeMs ?? 0
-    row.partial = row.partial || partial
-    if (priced && !free) row.cost += cost
+    let cost = 0
+    let priced = false
+    let free = true
+    let partial = false
+    for (const bucket of bucketList) {
+      const bucketMeta = GENERATED_MODELS[bucket.model]
+      const bucketLive = pricingFor(bucket.provider, bucket.model)
+      const bucketPriced = bucketMeta !== undefined || bucketLive !== undefined
+      const bucketFree = bucketMeta?.free === true
+      const bucketPartial = bucket.cacheWrite > 0 || !bucketPriced
+      const bucketCost = !bucketFree && bucketPriced
+        ? bucketLive !== undefined
+          ? priceUsage(bucketLive, { input: bucket.input, output: bucket.output, cacheRead: bucket.cacheRead }, at)
+          : bucketMeta !== undefined
+            ? (bucket.input * bucketMeta.cost.input + bucket.output * bucketMeta.cost.output + bucket.cacheRead * bucketMeta.cost.cacheRead) / 1_000_000
+            : 0
+        : 0
+      cost += bucketCost
+      priced = priced || bucketPriced
+      free = free && bucketFree
+      partial = partial || bucketPartial
+      const key = `${bucket.provider}/${bucket.model}`
+      let row = models.get(key)
+      if (row === undefined) {
+        row = {
+          provider: bucket.provider,
+          model: bucket.model,
+          sessions: 0,
+          turns: 0,
+          steps: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          cost: 0,
+          priced: bucketPriced,
+          partial: bucketPartial,
+          free: bucketFree,
+          llmMs: 0,
+          ttftMs: 0,
+          ttftSteps: 0,
+          decodeMs: 0,
+        }
+        models.set(key, row)
+      }
+      row.inputTokens += bucket.input
+      row.outputTokens += bucket.output
+      row.cacheReadTokens += bucket.cacheRead
+      row.cacheWriteTokens += bucket.cacheWrite
+      row.priced = row.priced || bucketPriced
+      row.partial = row.partial || bucketPartial
+      row.free = row.free && bucketFree
+      if (bucketCost > 0) row.cost += bucketCost
+      if (bucket === primaryBucket) {
+        row.sessions += 1
+        row.turns += session.stats?.turns ?? 0
+        row.steps += steps
+        row.llmMs += session.stats?.llmMs ?? 0
+        row.ttftMs += session.stats?.ttftMs ?? 0
+        row.ttftSteps += ttftSteps
+        row.decodeMs += session.stats?.decodeMs ?? 0
+      }
+    }
 
     sessionRows.push({
       id: session.id ?? '',
@@ -486,9 +571,16 @@ export async function readModelAnalytics(
     partial = true
   }
 
+  const now = Date.now()
+  let usageRecords: RequestUsageRecord[] = []
+  try {
+    usageRecords = await readRequestUsage(now - clamped * DAY_MS, now)
+  } catch {
+    usageRecords = []
+  }
   const report = pricingFor === undefined
-    ? aggregateSessions(sessions, clamped)
-    : aggregateSessions(sessions, clamped, Date.now(), pricingFor)
+    ? aggregateSessions(sessions, clamped, now, livePricingFor, usageRecords)
+    : aggregateSessions(sessions, clamped, now, pricingFor, usageRecords)
   report.partial = partial
   cache.set(clamped, { at: Date.now(), report })
   return report

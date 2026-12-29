@@ -2,191 +2,43 @@ import { bestEffort } from './best-effort.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import type { Context } from '@deepseek-ai/cordis'
-import { credentialRef, type CredentialProvider } from '@deepseek-ai/dsh-credentials'
+import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { WebRoute, WebServer } from '@deepseek-ai/dsh-host-webserver'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-settings'
 
-import type { OpenCodeAdapter } from './adapter.ts'
 import { adminAllowed } from './admin-auth.ts'
 import { effectiveModel, modelVisible, clearCatalogCache, catalogStatus, catalogReleaseDate, isNewRelease, livePricingFor } from './catalog.ts'
-import { readModelAnalytics, type AnalyticsReport } from './analytics.ts'
-import { authorityHostname, isLocalHostname, sameOrigin } from './local-host.ts'
-import { isAllowedEndpoint } from './endpoint-policy.ts'
-import {
-  DEFAULT_API_BASE,
-  DEFAULT_GO_API_BASE,
-  DEFAULT_GO_ZEN_BASE,
-  DEFAULT_USAGE_URL,
-  NS,
-  type Config,
-  type ResolvedConfig,
-} from './config.ts'
+import { readModelAnalytics } from './analytics.ts'
+import { NS } from './config.ts'
 import { addManagedCredentialRef, readManagedCredentialRefs, removeManagedCredentialRef } from './managed-credentials.ts'
 import { CONSOLE_PROVIDER, GO_PROVIDER } from './provider-ids.ts'
-import { normalizeProxyUrl, normalizeProxyUsername, parseProxyMode } from './proxy.ts'
 import { publicConfig } from './routes-public.ts'
-import { cleanAccounts, cleanBooleanRecord, cleanModelAccountRules, cleanNonNegativeNumberRecord, cleanNumberRecord, cleanStringArray, cleanTransports } from './routes-values.ts'
-import { readOpenCodeAuthKey, listOpenCodeAuthEntries, type KeyPool } from './credentials.ts'
-import type { RequestHeatmap } from './request-log.ts'
+import { configOps } from './routes-config.ts'
+import { readOpenCodeAuthKey, listOpenCodeAuthEntries } from './credentials.ts'
 import { limitsFor } from './subscription-limits.ts'
-import type { UsageKeyStatus, UsageReader } from './usage.ts'
+import type { UsageKeyStatus } from './usage.ts'
 import {
-  MAX_BODY_BYTES,
   errorJson,
   fail,
   json,
   allowedOrigin,
   trustedHost,
-  writeOrigin,
   readJson,
   requirePost,
   getSettings,
   getCredentials,
   ownedCredentialRefs,
   settingsRevision,
-  validateEndpoint,
-  PLUGIN_REF_PATTERN,
   refAllowed,
 } from './route-guard.ts'
 import type { RouteDeps, UsageValue } from './route-guard.ts'
-import { HttpError, statusToCode } from './route-guard.ts'
+import { HttpError } from './route-guard.ts'
 
 export type { RouteDeps, UsageValue } from './route-guard.ts'
 export { HttpError, statusToCode } from './route-guard.ts'
 
-
-function configOps(
-  patch: Record<string, unknown>,
-  current: ResolvedConfig,
-  allowedRefs: ReadonlySet<string>,
-): Array<{ op: 'set' | 'unset'; path: string[]; value?: unknown }> {
-  const allowCustomEndpoints = current.allowCustomEndpoints
-  const ops: Array<{ op: 'set' | 'unset'; path: string[]; value?: unknown }> = []
-  const set = (field: keyof Config, value: unknown): void => {
-    if (value === null || value === undefined) ops.push({ op: 'unset', path: [field] })
-    else ops.push({ op: 'set', path: [field], value })
-  }
-  const normalizedProxy = (field: 'proxyUrl' | 'proxyUsername', value: unknown): string => {
-    try {
-      const text = typeof value === 'string' ? value : ''
-      return field === 'proxyUrl' ? normalizeProxyUrl(text) : normalizeProxyUsername(text)
-    } catch (error) {
-      throw new HttpError(400, error instanceof Error ? error.message : 'invalid proxy settings', 'BAD_REQUEST')
-    }
-  }
-  const normalizedProxyMode = (value: unknown): 'system' | 'direct' | 'custom' => {
-    try { return parseProxyMode(value) } catch (error) { throw new HttpError(400, error instanceof Error ? error.message : 'invalid proxy settings', 'BAD_REQUEST') }
-  }
-  if ('apiKeyEnv' in patch) {
-    const value = patch.apiKeyEnv
-    if (value !== null && value !== undefined && !refAllowed(value, allowedRefs)) {
-      throw new HttpError(400, 'credential ref is not owned by this plugin', 'BAD_REQUEST')
-    }
-    set('apiKeyEnv', typeof value === 'string' ? value.trim() : value)
-  }
-  if ('apiBase' in patch) set('apiBase', validateEndpoint(patch.apiBase, allowCustomEndpoints))
-  if ('goApiBase' in patch) set('goApiBase', validateEndpoint(patch.goApiBase, allowCustomEndpoints))
-  if ('goZenBase' in patch) set('goZenBase', validateEndpoint(patch.goZenBase, allowCustomEndpoints))
-  if ('usageUrl' in patch) set('usageUrl', validateEndpoint(patch.usageUrl, allowCustomEndpoints))
-  if ('allowCustomEndpoints' in patch) set('allowCustomEndpoints', patch.allowCustomEndpoints === true)
-  if ('openCodeAuthEntry' in patch) set('openCodeAuthEntry', patch.openCodeAuthEntry)
-  if ('requestTimeoutMs' in patch) set('requestTimeoutMs', patch.requestTimeoutMs)
-  if ('streamIdleTimeoutMs' in patch) set('streamIdleTimeoutMs', patch.streamIdleTimeoutMs)
-  if ('requestPreparationTimeoutMs' in patch) set('requestPreparationTimeoutMs', patch.requestPreparationTimeoutMs)
-  if ('maxImages' in patch) set('maxImages', patch.maxImages)
-  if ('maxTools' in patch) set('maxTools', patch.maxTools)
-  if ('maxRequestImageBytes' in patch) set('maxRequestImageBytes', patch.maxRequestImageBytes)
-  if ('requestImagePixelBudget' in patch) set('requestImagePixelBudget', patch.requestImagePixelBudget)
-  if ('requestImageMaxBytes' in patch) set('requestImageMaxBytes', patch.requestImageMaxBytes)
-  const nextProxyUrl = 'proxyUrl' in patch ? normalizedProxy('proxyUrl', patch.proxyUrl) : current.proxyUrl
-  const modeClearedWithUrl = !('proxyMode' in patch) && nextProxyUrl === '' && current.proxyMode === 'custom'
-  const nextProxyMode = 'proxyMode' in patch ? normalizedProxyMode(patch.proxyMode) : (modeClearedWithUrl ? 'system' : current.proxyMode)
-  if (nextProxyMode === 'custom' && nextProxyUrl === '') throw new HttpError(400, 'custom proxy mode requires a proxy URL', 'BAD_REQUEST')
-  if ('proxyMode' in patch || modeClearedWithUrl) set('proxyMode', nextProxyMode)
-  if ('proxyUrl' in patch) set('proxyUrl', nextProxyUrl)
-  if ('proxyUsername' in patch) set('proxyUsername', normalizedProxy('proxyUsername', patch.proxyUsername))
-  if ('proxyPasswordRef' in patch) {
-    const value = patch.proxyPasswordRef
-    if (value !== null && value !== undefined && !refAllowed(value, allowedRefs)) {
-      throw new HttpError(400, 'credential ref is not owned by this plugin', 'BAD_REQUEST')
-    }
-    set('proxyPasswordRef', typeof value === 'string' ? value.trim() : value)
-  }
-  if ('goEnabled' in patch) set('goEnabled', patch.goEnabled === true)
-  if ('consoleEnabled' in patch) set('consoleEnabled', patch.consoleEnabled === true)
-  if ('catalogRefreshMinutes' in patch) set('catalogRefreshMinutes', patch.catalogRefreshMinutes)
-  if ('commandLocale' in patch) set('commandLocale', patch.commandLocale === 'zh' ? 'zh' : 'en')
-  if ('visibleModels' in patch) set('visibleModels', cleanStringArray(patch.visibleModels))
-  if ('modelVisibility' in patch) set('modelVisibility', cleanBooleanRecord(patch.modelVisibility))
-  if ('filterModelsByPlan' in patch) set('filterModelsByPlan', patch.filterModelsByPlan === true)
-  if ('modelTransports' in patch) set('modelTransports', cleanTransports(patch.modelTransports))
-  if ('contextWindow' in patch) set('contextWindow', patch.contextWindow)
-  if ('contextWindowOverrides' in patch) set('contextWindowOverrides', cleanNumberRecord(patch.contextWindowOverrides))
-  if ('maxOutputTokens' in patch) set('maxOutputTokens', patch.maxOutputTokens)
-  if ('maxOutputTokensOverrides' in patch) set('maxOutputTokensOverrides', cleanNonNegativeNumberRecord(patch.maxOutputTokensOverrides))
-  if ('accounts' in patch) {
-    const incoming = cleanAccounts(patch.accounts)
-    const existingAccounts = current.accounts.map((account, index) => ({
-      label: typeof account.label === 'string' && account.label.trim() !== ''
-        ? account.label.trim()
-        : `account-${index + 2}`,
-      ref: typeof account.apiKeyEnv === 'string' ? account.apiKeyEnv.trim() : '',
-      apiKey: typeof account.apiKey === 'string' && account.apiKey.trim() !== '' ? account.apiKey : '',
-    }))
-    const accounts: Array<{ label: string; apiKeyEnv: string; apiKey?: string }> = []
-    for (const account of incoming) {
-      if (account.apiKeyEnv !== '' && !refAllowed(account.apiKeyEnv, allowedRefs)) {
-        throw new HttpError(400, `account credential ref is not allowed: ${account.apiKeyEnv}`, 'BAD_REQUEST')
-      }
-      const sameIdentity = existingAccounts.find((entry) =>
-        entry.label === account.label && entry.ref === account.apiKeyEnv)
-      const sameRef = existingAccounts.filter((entry) => entry.ref === account.apiKeyEnv)
-      const incomingRefCount = incoming.filter((entry) => entry.apiKeyEnv === account.apiKeyEnv).length
-      const match = sameIdentity ?? (sameRef.length === 1 && incomingRefCount === 1 ? sameRef[0] : undefined)
-      accounts.push({
-        ...account,
-        ...(match === undefined || match.apiKey === '' ? {} : { apiKey: match.apiKey }),
-      })
-    }
-    set('accounts', accounts)
-  }
-  if ('modelAccountRules' in patch) set('modelAccountRules', cleanModelAccountRules(patch.modelAccountRules))
-  if ('quotaFallbackModel' in patch) set('quotaFallbackModel', patch.quotaFallbackModel)
-  if ('autoSwitch' in patch) set('autoSwitch', patch.autoSwitch === true)
-  if ('stickySession' in patch) set('stickySession', patch.stickySession === true)
-  if ('activeAccount' in patch) set('activeAccount', patch.activeAccount)
-  if ('usageDisplay' in patch) {
-    const value = patch.usageDisplay
-    if (value === 'auto' || value === 'always' || value === 'off') set('usageDisplay', value)
-  }
-  if ('showSidebarQuota' in patch) set('showSidebarQuota', patch.showSidebarQuota === true)
-  if ('showSwitchNotice' in patch) set('showSwitchNotice', patch.showSwitchNotice === true)
-  if ('userAgent' in patch) set('userAgent', patch.userAgent)
-  const nextAllowCustom = 'allowCustomEndpoints' in patch
-    ? patch.allowCustomEndpoints === true
-    : current.allowCustomEndpoints
-  if (!nextAllowCustom) {
-    // The opt-in is mandatory for any non-opencode.ai endpoint at runtime too.
-    // Disabling it is safe only after every endpoint is back on an allowed host.
-    const endpoints: Array<[keyof Config, string, string]> = [
-      ['apiBase', current.apiBase, DEFAULT_API_BASE],
-      ['goApiBase', current.goApiBase, DEFAULT_GO_API_BASE],
-      ['goZenBase', current.goZenBase, DEFAULT_GO_ZEN_BASE],
-      ['usageUrl', current.usageUrl, DEFAULT_USAGE_URL],
-    ]
-    for (const [field, currentValue, fallback] of endpoints) {
-      const configured = field in patch
-        ? validateEndpoint(patch[field as string], true) || fallback
-        : currentValue
-      if (!isAllowedEndpoint(configured, false)) {
-        throw new HttpError(400, 'clear custom endpoints before disabling allowCustomEndpoints', 'BAD_REQUEST')
-      }
-    }
-  }
-  return ops
-}
 
 async function buildState(ctx: Context, deps: RouteDeps): Promise<Record<string, unknown>> {
   const config = deps.config()
@@ -387,7 +239,7 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
     }))
   }
 
-  route('/dsh-opencode/state', async (req, res, peer) => {
+  route('/dsh-opencode/state', async (req, res) => {
     if (req.method !== 'GET') {
       errorJson(res, 405, 'GET required', 'METHOD_NOT_ALLOWED')
       return
@@ -407,7 +259,7 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
     }
   })
 
-  route('/dsh-opencode/notices', async (req, res, peer) => {
+  route('/dsh-opencode/notices', async (req, res) => {
     if (req.method !== 'GET') {
       errorJson(res, 405, 'GET required', 'METHOD_NOT_ALLOWED')
       return
@@ -427,7 +279,7 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
     })
   })
 
-  route('/dsh-opencode/health', async (req, res, peer) => {
+  route('/dsh-opencode/health', async (req, res) => {
     if (req.method !== 'GET') {
       errorJson(res, 405, 'GET required', 'METHOD_NOT_ALLOWED')
       return
@@ -457,7 +309,7 @@ export function applyRoutes(ctx: Context, web: WebServer, deps: RouteDeps): void
     }
   })
 
-  route('/dsh-opencode/analytics', async (req, res, peer) => {
+  route('/dsh-opencode/analytics', async (req, res) => {
     if (req.method !== 'GET') {
       errorJson(res, 405, 'GET required', 'METHOD_NOT_ALLOWED')
       return

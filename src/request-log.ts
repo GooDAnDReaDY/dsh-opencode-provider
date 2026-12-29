@@ -15,6 +15,30 @@ export interface RequestOutcome {
   at?: number
   ttftMs?: number
   error?: string
+  /** Attempt index across the account/model cascade. */
+  attempts?: number
+  /** Requested model when a fallback model actually served the request. */
+  requestedModel?: string
+  /** Why a mid-stream retry happened before useful output. */
+  retryReason?: string
+  /** DSH session id for per-model cost attribution; opaque, never prompt text. */
+  session?: string
+  inputTokens?: number
+  outputTokens?: number
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
+}
+
+/** One successful request's usage metadata, used for fallback-aware attribution. */
+export interface RequestUsageRecord {
+  session: string
+  provider: string
+  model: string
+  at: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
 }
 
 export interface ModelRequestHeatmap {
@@ -80,6 +104,14 @@ export function recordRequest(
           latencyMs: outcome.latencyMs,
           ...(outcome.ttftMs === undefined ? {} : { ttftMs: outcome.ttftMs }),
           ...(outcome.error === undefined ? {} : { error: outcome.error }),
+          ...(outcome.attempts === undefined ? {} : { attempts: outcome.attempts }),
+          ...(outcome.requestedModel === undefined ? {} : { requestedModel: outcome.requestedModel }),
+          ...(outcome.retryReason === undefined ? {} : { retryReason: outcome.retryReason }),
+          ...(outcome.session === undefined || outcome.session === '' ? {} : { session: outcome.session }),
+          ...(outcome.inputTokens === undefined ? {} : { inputTokens: outcome.inputTokens }),
+          ...(outcome.outputTokens === undefined ? {} : { outputTokens: outcome.outputTokens }),
+          ...(outcome.cacheReadTokens === undefined ? {} : { cacheReadTokens: outcome.cacheReadTokens }),
+          ...(outcome.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: outcome.cacheWriteTokens }),
         }),
   })}\n`
   queue = queue.then(async () => {
@@ -99,6 +131,60 @@ export function recordRequest(
 /** Await pending appends (tests and shutdown). */
 export async function flushRequestLog(): Promise<void> {
   await queue
+}
+
+function nonNegative(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+}
+
+/** Successful per-request token usage for fallback-aware analytics attribution. */
+export async function readRequestUsage(
+  since: number,
+  until = Date.now(),
+): Promise<RequestUsageRecord[]> {
+  let text: string
+  try {
+    text = await readFile(requestLogPath(), 'utf8')
+  } catch {
+    return []
+  }
+  const out: RequestUsageRecord[] = []
+  for (const line of text.split('\n')) {
+    if (line === '') continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) continue
+    const record = parsed as Record<string, unknown>
+    const at = record.at
+    if (typeof at !== 'number' || !Number.isFinite(at) || at < since || at > until + 60_000) continue
+    const purpose = typeof record.purpose === 'string' ? record.purpose : ''
+    if (purpose === 'session-title' || purpose === 'compaction') continue
+    if (record.ok !== true) continue
+    const session = typeof record.session === 'string' ? record.session : ''
+    const provider = typeof record.provider === 'string' ? record.provider : ''
+    const model = typeof record.model === 'string' ? record.model : ''
+    if (session === '' || provider === '' || model === '') continue
+    const input = nonNegative(record.inputTokens)
+    const output = nonNegative(record.outputTokens)
+    const cacheRead = nonNegative(record.cacheReadTokens)
+    const cacheWrite = nonNegative(record.cacheWriteTokens)
+    if (input + output + cacheRead + cacheWrite === 0) continue
+    out.push({
+      session,
+      provider,
+      model,
+      at,
+      inputTokens: input,
+      outputTokens: output,
+      cacheReadTokens: cacheRead,
+      cacheWriteTokens: cacheWrite,
+    })
+  }
+  return out
 }
 
 /** Best-effort compaction: once the file is large, keep the newest lines. */

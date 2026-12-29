@@ -94,6 +94,9 @@ graph LR
   - 在生成流开始前，遇到 401/403/429 或配额用尽响应（400/402/403/429）自动重试下一个账户。
   - 最多 20 个账户，支持拖拽调整优先级。无效密钥冷却 5 分钟，超额冷却 10 分钟（或遵循 `Retry-After`），速率限制冷却 60 秒。上次成功服务的账户会提升到首位并在重启后保留。
   - 正在流式传输中的请求不会被打断，下一个请求会自动使用下一个可用密钥。
+- **流中断恢复**：在首个有效输出前出现连接中断、空响应、可重试 SSE 错误（`overloaded_error`、`rate_limit_error`、`api_error`、`server_error`）或首包超时时，会在下一个健康账户上重试。未完成的第一个工具调用不会发送给 DSH；一旦输出有效文本、推理或完整工具调用，就禁止重试。由 `midStreamRetryEnabled`（默认开启）和 `firstTokenTimeoutMs`（默认 0，关闭）控制。
+- **跨模型回退**：可选的 `fallbackChains`、`fallbackEnabled` 与 `fallbackOn`（`rate_limit`、`quota`、`server_error`、`timeout`）在当前模型所有账户失败后切换到下一个模型。最多三次切换，拒绝循环，图片请求跳过纯文本模型；请求会按目标传输协议重新构造并记录实际使用的模型。
+- **跨传输历史清理器**：孤立 tool_result 转为安全文本，未闭合 tool-call 补充 `[tool execution interrupted]` 结果，丢弃没有有效签名的外部 thinking 块，移除空文本并合并连续同角色消息，为 Anthropic/Google 规范化工具调用 ID。
 - **侧边栏配额卡片**：**Auto / Always / Off** 模式；`Auto` 在存在 Go 用量时显示，`Off` 停止后台轮询。
 - **多账户额度与健康监控**：每行独立展示 5 小时、每周与每月使用情况，活跃账户驱动侧边栏与配额面板。
 - **每账户预计可用时长**：按各窗口的平均消耗速度估算耗尽时间，并标记在重置前最先耗尽的窗口；API 仅提供当前百分比与重置时间，因此为近似值。
@@ -101,9 +104,9 @@ graph LR
 - **按模型覆盖**：可在设置中为每个模型修改上下文窗口和输出上限；`0` 表示该模型省略输出上限。
 - **配额回退**：在设置中选择免费模型；Go 返回配额错误时，同一请求通过 Console/Zen 重试一次。若回退也失败，返回原始配额错误。
 - **会话粘性账户**：同一会话优先使用上次成功的账户，并通过本地 `sticky.json` 跨重启保留（仅哈希后的 session id 和密钥指纹）；显式模型规则、固定账户和配额回退优先。
-- **路由追踪**：配额面板显示最近的账户/模型决策（`rule`、`sticky`、`rotation`、`quota-fallback`），不记录提示词或密钥。
+- **路由追踪**：配额面板显示最近的账户/模型决策（`rule`、`sticky`、`rotation`、`quota-fallback`、`model-fallback`），不记录提示词或密钥。
 - **按账户请求统计**：请求日志记录 `ok`、`latencyMs`、`ttftMs` 和 `error`；热力图表格显示每个账户的请求数、错误数及平均延迟/TTFT。
-- **本地时间请求热力图**：星期×小时交互式热力图，排除系统心跳与重复记录，可按模型或账户过滤，仅保存 `{at, provider, model, purpose, account, reason, ok, latencyMs, ttftMs, error}` 元数据，不保存任何提示词与回复。
+- **本地时间请求热力图**：星期×小时交互式热力图，排除系统心跳与重复记录，可按模型或账户过滤，仅保存 `{at, provider, model, purpose, account, reason, ok, latencyMs, ttftMs, error, attempts, requestedModel, retryReason, session, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens}` 元数据（不适用时省略可选字段），不保存任何提示词与回复。
 - **稳定的 `x-opencode-session` 标头**：根据 DSH 会话 ID 派生，确保重试与连续对话复用相同的网关路由键。
 - **实时模型目录**：自动从 `/v1/models` 同步，并以 `models.dev` 生成文件作为回退。
 - **代理模式**：实时 `proxyMode`（`system`、`direct` 或 `custom`）控制推理、模型目录和额度检查。`system` 跟随宿主 `HTTP_PROXY`/`HTTPS_PROXY` 环境；`direct` 忽略代理环境强制直连；`custom` 使用 `proxyUrl`（HTTP、HTTPS 或 SOCKS5）并复用 dispatcher。默认行为不变：空的 `proxyUrl` 继承宿主系统代理，`proxyUrl: ""` 并不等于直连；已有非空 `proxyUrl` 的旧配置仍按 `custom` 处理。`proxyUsername` 与凭据服务中的密码可为 HTTP 和 SOCKS5 启用 Basic 认证，密码不会返回浏览器。使用 `system` 时也可将 `opencode.ai` 加入 `NO_PROXY` 来绕过宿主代理。
@@ -150,6 +153,11 @@ dsh plugin --profile web add @goodandready/dsh-opencode-provider@<version>
     streamIdleTimeoutMs: 300000
     visibleModels: []
     modelTransports: {}
+    # fallbackEnabled: false
+    # fallbackOn: [rate_limit, quota, server_error]
+    # fallbackChains: { "gpt-6-luna": ["claude-haiku-5-5"] }
+    # midStreamRetryEnabled: true
+    # firstTokenTimeoutMs: 0
     accounts:
       - label: Go #2
         apiKeyEnv: OPENCODE_API_KEY_2
@@ -172,6 +180,19 @@ modelAccountRules:
   - pattern: "your-provider-*"
     account: "go"
 ```
+
+### 跨模型回退与流恢复
+
+在 **设置 → OpenCode → Model fallback chains** 或 YAML 中配置：
+
+```yaml
+fallbackEnabled: true
+fallbackOn: [rate_limit, quota, server_error, timeout]
+fallbackChains:
+  "gpt-6-luna": ["claude-haiku-5-5", "deepseek-v4.1-flash"]
+```
+
+先在所有账户上尝试主模型；只有全部账户都因所选触发条件失败时才切换到链中的下一个模型（最多三次切换，拒绝循环）。400 请求错误、无效凭据和用户取消不会触发回退；含图片的请求会跳过纯文本模型。`midStreamRetryEnabled`（默认开启）会在首个有效输出前于下一个账户上重试中断、空或停滞的流；`firstTokenTimeoutMs`（默认 0，关闭）设置首输出超时。部分工具调用在完成前不会暴露给 DSH。请求日志、路由追踪和分析会把费用与 token 归属到实际服务的模型。
 
 ## 常用指令
 
@@ -212,7 +233,7 @@ modelAccountRules:
 - 费用只由 DSH 原生指示器显示，插件不额外添加 composer 费用标签。
 - 自动更新（POST `/update`）仅在 loopback 浏览器或 DSH Desktop 中可用；LAN 配置下更新卡片会显示本地限制提示，即使配置了 admin token。此外还需要运行时暴露 DSH CLI 入口；没有入口时卡片只显示当前/最新版本并指向插件管理器。
 - 订阅请求数是 OpenCode 公布的估算值，不是强制配额；最终以网关为准。
-- “按模型用量”聚合本地 projection 缓存，并把整个会话归到最后使用的模型；切换过模型的会话是近似值。不会读取提示词或标题。
+- “按模型用量”聚合本地 projection 缓存，并把整个会话归到最后使用的模型；记录了会话与 token 用量的回退请求会归属到实际服务的模型，否则仍为近似值。不会读取提示词或标题。
 - `opencode-direct` (Console) 路由没有按模型限额；主要目标是 Go。
 
 ## 许可证

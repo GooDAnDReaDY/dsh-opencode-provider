@@ -1,6 +1,37 @@
-import { MAX_ACCOUNTS, type TransportId } from './config.ts'
+import { isSafeMapKey, MAX_ACCOUNTS, type FallbackTrigger, type TransportId } from './config.ts'
 
 const TRANSPORTS = new Set<TransportId>(['openai-chat', 'openai-responses', 'anthropic', 'google'])
+const FALLBACK_TRIGGERS = new Set<FallbackTrigger>(['rate_limit', 'quota', 'server_error', 'timeout'])
+
+export function cleanFallbackChains(value: unknown): Record<string, string[]> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
+  const out: Record<string, string[]> = {}
+  for (const [key, entry] of Object.entries(value)) {
+    const model = key.trim()
+    if (!isSafeMapKey(model) || model === '' || !Array.isArray(entry)) continue
+    const targets: string[] = []
+    for (const target of entry) {
+      if (typeof target !== 'string') continue
+      const id = target.trim()
+      if (id === '' || targets.includes(id)) continue
+      targets.push(id)
+    }
+    if (targets.length > 0) out[model] = targets
+  }
+  return out
+}
+
+export function cleanFallbackOn(value: unknown): FallbackTrigger[] {
+  if (!Array.isArray(value)) return []
+  const out: FallbackTrigger[] = []
+  for (const entry of value) {
+    if (typeof entry === 'string' && FALLBACK_TRIGGERS.has(entry as FallbackTrigger)
+      && !out.includes(entry as FallbackTrigger)) {
+      out.push(entry as FallbackTrigger)
+    }
+  }
+  return out
+}
 
 export function cleanAccounts(value: unknown): Array<{ label: string; apiKeyEnv: string }> {
   if (!Array.isArray(value)) return []
@@ -40,7 +71,7 @@ export function cleanModelAccountRules(value: unknown): Array<{ pattern: string;
 export function cleanBooleanRecord(value: unknown): Record<string, boolean> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
   const out: Record<string, boolean> = {}
-  for (const [key, entry] of Object.entries(value)) if (typeof entry === 'boolean') out[key] = entry
+  for (const [key, entry] of Object.entries(value)) if (isSafeMapKey(key) && typeof entry === 'boolean') out[key] = entry
   return out
 }
 
@@ -48,7 +79,7 @@ export function cleanNumberRecord(value: unknown): Record<string, number> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
   const out: Record<string, number> = {}
   for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry === 'number' && Number.isInteger(entry) && entry > 0) out[key] = entry
+    if (isSafeMapKey(key) && typeof entry === 'number' && Number.isInteger(entry) && entry > 0) out[key] = entry
   }
   return out
 }
@@ -57,7 +88,7 @@ export function cleanNonNegativeNumberRecord(value: unknown): Record<string, num
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
   const out: Record<string, number> = {}
   for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry === 'number' && Number.isInteger(entry) && entry >= 0) out[key] = entry
+    if (isSafeMapKey(key) && typeof entry === 'number' && Number.isInteger(entry) && entry >= 0) out[key] = entry
   }
   return out
 }
@@ -66,7 +97,7 @@ export function cleanTransports(value: unknown): Record<string, TransportId> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
   const out: Record<string, TransportId> = {}
   for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry === 'string' && TRANSPORTS.has(entry as TransportId)) out[key] = entry as TransportId
+    if (isSafeMapKey(key) && typeof entry === 'string' && TRANSPORTS.has(entry as TransportId)) out[key] = entry as TransportId
   }
   return out
 }

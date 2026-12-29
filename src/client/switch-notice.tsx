@@ -12,6 +12,8 @@ interface SwitchNoticeProps {
 
 interface Notice {
   readonly account: string
+  readonly model: string
+  readonly requestedModel?: string
   readonly reason: string
   readonly at: number
 }
@@ -49,11 +51,20 @@ export function SwitchNotice({ sessionId, t }: SwitchNoticeProps): ReactNode {
             .filter((entry) => entry.session === String(sessionId)
               && entry.at > seenAt.current
               && entry.ok
-              && (entry.reason === 'rotation' || entry.reason === 'quota-fallback'))
+              && (entry.reason === 'rotation'
+                || entry.reason === 'quota-fallback'
+                || entry.reason === 'model-fallback'
+                || (entry.requestedModel !== undefined && entry.requestedModel !== entry.model)))
             .sort((left, right) => right.at - left.at)[0]
           if (event === undefined) return
           seenAt.current = event.at
-          setNotice({ account: event.account, reason: event.reason, at: event.at })
+          setNotice({
+            account: event.account,
+            model: event.model,
+            ...(event.requestedModel === undefined ? {} : { requestedModel: event.requestedModel }),
+            reason: event.reason,
+            at: event.at,
+          })
         })
         .catch((error) => bestEffort('switch-notice-poll', error))
     }
@@ -76,6 +87,20 @@ export function SwitchNotice({ sessionId, t }: SwitchNoticeProps): ReactNode {
   }, [notice])
 
   if (notice === null) return null
+  const modelChanged = notice.reason === 'model-fallback'
+    || (notice.requestedModel !== undefined && notice.requestedModel !== notice.model)
+  if (modelChanged) {
+    const reason = notice.reason === 'model-fallback' || notice.reason === 'quota-fallback'
+      ? t('routingModelFallback')
+      : t('routingRotation')
+    return (
+      <div className="oc-switch-notice" role="status">
+        {t('modelSwitchNotice')
+          .replace('{model}', notice.model)
+          .replace('{reason}', reason)}
+      </div>
+    )
+  }
   const reason = notice.reason === 'quota-fallback' ? t('routingFallback') : t('routingRotation')
   return (
     <div className="oc-switch-notice" role="status">

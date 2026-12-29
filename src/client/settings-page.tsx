@@ -14,17 +14,16 @@ import {
   saveProxyPassword,
   testConnection,
   type HostState,
-  type KeyStatus,
   type TestResult,
   type TransportId,
   type ModelRow,
 } from './api.ts'
 import { UsageBars } from './usage-bars.tsx'
 import { CONFIG_CHANGED_EVENT } from './events.ts'
-import { draftOf, mergeDraft, patchOf, safeSame, type Draft } from './settings-draft.ts'
-import { Field, accountMark, limitsCell, usageChip } from './settings-widgets.tsx'
+import { draftOf, mergeDraft, patchOf, safeSame, validateFallbackDraft, type Draft } from './settings-draft.ts'
+import { accountMark, limitsCell, usageChip } from './settings-widgets.tsx'
 import { PluginUpdateCard } from './update-card.tsx'
-import { AccountsCard, AdvancedCard, SidebarCard } from './settings-sections.tsx'
+import { AccountsCard, AdvancedCard, FallbackCard, ModelRulesCard, SidebarCard } from './settings-sections.tsx'
 import { ageText, keyStatusClass, keyStatusLabel } from './settings-labels.ts'
 import { authRefForEntry } from './auth-ref.ts'
 import { setAdminToken } from './admin-token.ts'
@@ -104,6 +103,17 @@ export function OpenCodeSettingsPage(props: { t: (key: string) => string; close?
     setSaving(true)
     setError(null)
     try {
+      const validation = validateFallbackDraft(draft.fallbackChains, state === null ? [] : state.models.map((model) => model.id))
+      if (validation.cycle) {
+        setError(t('fallbackCycleError'))
+        setSaving(false)
+        return
+      }
+      if (validation.unknown.length > 0) {
+        setError(t('fallbackUnknownModel').replace('{model}', validation.unknown.join(', ')))
+        setSaving(false)
+        return
+      }
       const patch = patchOf(draft)
       await saveConfig(patch, draft.revision)
       const stillUsed = new Set(
@@ -604,59 +614,9 @@ export function OpenCodeSettingsPage(props: { t: (key: string) => string; close?
 
       <AccountsCard page={accountsScope} />
 
-      <section className="oc-card">
-        <h3 className="oc-card-title">{t('modelAccountRules')}</h3>
-        <p className="oc-hint">{t('modelAccountRulesHint')}</p>
-        {draft.modelAccountRules.map((rule, index) => (
-          <div className="oc-row" key={index}>
-            <input
-              className="oc-input"
-              placeholder={t('rulePattern')}
-              value={rule.pattern}
-              onChange={(event) => {
-                const modelAccountRules = draft.modelAccountRules.map((entry, i) =>
-                  i === index ? { ...entry, pattern: event.target.value } : entry)
-                update({ modelAccountRules })
-              }}
-            />
-            <input
-              className="oc-input"
-              list="oc-account-labels"
-              placeholder={t('ruleAccount')}
-              value={rule.account}
-              onChange={(event) => {
-                const modelAccountRules = draft.modelAccountRules.map((entry, i) =>
-                  i === index ? { ...entry, account: event.target.value } : entry)
-                update({ modelAccountRules })
-              }}
-            />
-            <button
-              type="button"
-              className="oc-button oc-button-danger"
-              onClick={() => update({
-                modelAccountRules: draft.modelAccountRules.filter((_, i) => i !== index),
-              })}
-            >
-              {t('removeRule')}
-            </button>
-          </div>
-        ))}
-        <datalist id="oc-account-labels">
-          <option value="default" />
-          {draft.accounts.map((account, index) => account.label.trim() === ''
-            ? null
-            : <option key={`label-${index}`} value={account.label.trim()} />)}
-        </datalist>
-        <button
-          type="button"
-          className="oc-button"
-          onClick={() => update({
-            modelAccountRules: [...draft.modelAccountRules, { pattern: '', account: '' }],
-          })}
-        >
-          {t('addRule')}
-        </button>
-      </section>
+      <ModelRulesCard t={t} draft={draft} update={update} />
+
+      <FallbackCard t={t} draft={draft} update={update} state={state} />
 
       <section className="oc-card">
         <h3 className="oc-card-title">{t('routing')}</h3>

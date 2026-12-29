@@ -8,9 +8,15 @@ import { RequestHeatmapView } from '../src/client/heatmap.tsx'
 import { QuotaPanel } from '../src/client/quota-card.tsx'
 import { OpenCodeSettingsPage } from '../src/client/settings-page.tsx'
 import { UsageAnalyticsView } from '../src/client/usage-analytics.tsx'
+import type { HostState } from '../src/client/api.ts'
+import type { Draft } from '../src/client/settings-draft.ts'
+import { FallbackCard } from '../src/client/settings-sections.tsx'
+import { dictionaries } from '../src/client/locales.ts'
 import { GO_PROVIDER } from '../src/provider-ids.ts'
 
 const t = (key: string): string => key
+const tEn = (key: string): string => (dictionaries.en as Record<string, string>)[key] ?? key
+const tZh = (key: string): string => (dictionaries.zh as Record<string, string>)[key] ?? key
 
 function analytics(): AnalyticsReport {
   return {
@@ -104,4 +110,44 @@ test('renders settings and quota panel initial states without a browser', () => 
   const panel = renderToStaticMarkup(<QuotaPanel t={t} />)
   assert.match(panel, /quotaTitle/)
   assert.match(panel, /routingEmpty/)
+})
+
+test('renders fallback card labels and validation errors in EN and ZH', () => {
+  const state = { models: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] } as unknown as HostState
+  const validDraft = {
+    fallbackEnabled: true,
+    fallbackOn: ['quota', 'server_error'],
+    fallbackChains: [{ model: 'a', targets: 'b, c' }],
+  } as unknown as Draft
+  const valid = renderToStaticMarkup(
+    <FallbackCard t={tEn} draft={validDraft} update={() => {}} state={state} />,
+  )
+  assert.match(valid, /Model fallback chains/)
+  assert.match(valid, /Enable cross-model fallback/)
+  assert.match(valid, /value="a"/)
+  assert.match(valid, /value="b, c"/)
+
+  const cycleDraft = {
+    ...validDraft,
+    fallbackChains: [{ model: 'a', targets: 'b' }, { model: 'b', targets: 'a' }],
+  } as unknown as Draft
+  const cycle = renderToStaticMarkup(
+    <FallbackCard t={tEn} draft={cycleDraft} update={() => {}} state={state} />,
+  )
+  assert.match(cycle, /Fallback chains contain a cycle\./)
+
+  const unknownDraft = {
+    ...validDraft,
+    fallbackChains: [{ model: 'a', targets: 'ghost' }],
+  } as unknown as Draft
+  const unknown = renderToStaticMarkup(
+    <FallbackCard t={tEn} draft={unknownDraft} update={() => {}} state={state} />,
+  )
+  assert.match(unknown, /Unknown model id in fallback chains: ghost/)
+
+  const zh = renderToStaticMarkup(
+    <FallbackCard t={tZh} draft={validDraft} update={() => {}} state={state} />,
+  )
+  assert.match(zh, /模型回退链/)
+  assert.match(zh, /启用跨模型回退/)
 })

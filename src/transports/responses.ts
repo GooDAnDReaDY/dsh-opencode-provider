@@ -11,8 +11,10 @@ import {
 import type { EffectiveModel } from '../catalog.ts'
 import { effectiveMaxTokens } from '../catalog.ts'
 import type { ResolvedConfig } from '../config.ts'
+import { classifyStreamError } from '../errors.ts'
 import { filePlaceholder } from '../files.ts'
 import { offloadPlaceholder, type ImageMap } from '../images.ts'
+import { sanitizeMessages } from '../messages.ts'
 import { normalizeToolParameters } from '../tool-schema.ts'
 import { sseEvents } from './sse.ts'
 import { toolCallArguments, toolCallId, toolCallName } from './tool-call.ts'
@@ -71,7 +73,7 @@ function buildInput(
   if (options.system !== undefined && options.system !== '') instructions.push(options.system)
   const input: Array<Record<string, unknown>> = []
 
-  for (const message of options.messages) {
+  for (const message of sanitizeMessages(options.messages, 'openai-responses')) {
     if (message.role === 'system' || message.role === 'developer') {
       const text = textOnly(message.content)
       if (text !== '') instructions.push(text)
@@ -233,10 +235,11 @@ export async function* parseResponsesStream(
     const type = event.type ?? eventName
 
     if (type === 'error' || type === 'response.failed') {
-      throw new LlmError(
-        `OpenCode Responses error: ${event.error?.message ?? 'request failed'}`,
-        'PROVIDER_HTTP_ERROR',
-      )
+      throw classifyStreamError({ error: event.error ?? { message: 'request failed' } })
+        ?? new LlmError(
+          `OpenCode Responses error: ${event.error?.message ?? 'request failed'}`,
+          'PROVIDER_HTTP_ERROR',
+        )
     }
 
     if (type === 'response.output_item.added') {

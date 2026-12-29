@@ -362,11 +362,19 @@ test('inline tool-result images are rendered by supporting transports', () => {
     height: 8,
   }]])
   const toolOptions = options({
-    messages: [{
-      role: 'tool',
-      toolCallId: 'call-1',
-      content: [{ type: 'text', text: 'shot' }, { type: 'image', attachment }],
-    }],
+    messages: [
+      { role: 'user', content: [{ type: 'text', text: 'look' }] },
+      {
+        role: 'assistant',
+        content: [{ type: 'tool-call', id: 'call-1', name: 'screenshot', arguments: '{}' }],
+        source: { kind: 'model', provider: 'opencode-go-direct', model: 'deepseek-v4.1-flash' },
+      },
+      {
+        role: 'tool',
+        toolCallId: 'call-1',
+        content: [{ type: 'text', text: 'shot' }, { type: 'image', attachment }],
+      },
+    ],
   } as unknown as GenerateOptions)
 
   const anthropic = buildAnthropicBody(
@@ -375,7 +383,10 @@ test('inline tool-result images are rendered by supporting transports', () => {
     resolved(),
     images,
   )
-  const anthropicResult = (anthropic.messages as Array<{ content: Array<Record<string, unknown>> }>)[0]?.content?.[0]
+  const anthropicMessages = anthropic.messages as Array<{ content: Array<Record<string, unknown>> }>
+  const anthropicResult = anthropicMessages
+    .flatMap((message) => message.content)
+    .find((block) => block.type === 'tool_result')
   const anthropicContent = anthropicResult?.content as Array<Record<string, unknown>>
   assert.ok(anthropicContent.some((part) => part.type === 'image'))
 
@@ -385,7 +396,8 @@ test('inline tool-result images are rendered by supporting transports', () => {
     resolved(),
     images,
   )
-  const responsesOutput = (responses.input as Array<{ output: unknown }>)[0]?.output
+  const responsesOutput = (responses.input as Array<Record<string, unknown>>)
+    .find((item) => item.type === 'function_call_output')?.output
   assert.ok(Array.isArray(responsesOutput))
   assert.ok((responsesOutput as Array<Record<string, unknown>>).some((part) => part.type === 'input_image'))
 
@@ -395,8 +407,9 @@ test('inline tool-result images are rendered by supporting transports', () => {
     resolved(),
     images,
   )
-  const googleParts = (google.contents as Array<{ parts: Array<Record<string, unknown>> }>)[0]?.parts
-  assert.ok(googleParts?.some((part) => part.inlineData !== undefined))
+  const googleParts = (google.contents as Array<{ parts: Array<Record<string, unknown>> }>)
+    .flatMap((entry) => entry.parts)
+  assert.ok(googleParts.some((part) => part.inlineData !== undefined))
 
   const chat = buildMessages(toolOptions, images)
   const chatTool = chat.find((message) => message.role === 'tool')
@@ -425,24 +438,37 @@ test('offloaded tool-result images stay placeholders while inline images are sen
     width: 1,
     height: 1,
   }]])
+  const toolCall = {
+    role: 'assistant',
+    content: [{ type: 'tool-call', id: 'call-1', name: 'screenshot', arguments: '{}' }],
+    source: { kind: 'model', provider: 'opencode-go-direct', model: 'deepseek-v4.1-flash' },
+  }
   const withMap = buildMessages(options({
-    messages: [{
-      role: 'tool',
-      toolCallId: 'call-1',
-      content: [{ type: 'text', text: 'meta' }, { type: 'image', attachment }],
-    }],
+    messages: [
+      toolCall,
+      {
+        role: 'tool',
+        toolCallId: 'call-1',
+        content: [{ type: 'text', text: 'meta' }, { type: 'image', attachment }],
+      },
+    ],
   } as unknown as GenerateOptions), images)
-  assert.equal(Array.isArray(withMap[0]?.content), true)
-  assert.ok((withMap[0]?.content as Array<{ type: string }>).some((part) => part.type === 'image_url'))
+  const mappedTool = withMap.find((message) => message.role === 'tool')
+  assert.equal(Array.isArray(mappedTool?.content), true)
+  assert.ok((mappedTool?.content as Array<{ type: string }>).some((part) => part.type === 'image_url'))
 
   const offloaded = buildMessages(options({
-    messages: [{
-      role: 'tool',
-      toolCallId: 'call-1',
-      content: [{ type: 'image', attachment, offloaded: true } as never],
-    }],
+    messages: [
+      toolCall,
+      {
+        role: 'tool',
+        toolCallId: 'call-1',
+        content: [{ type: 'image', attachment, offloaded: true } as never],
+      },
+    ],
   } as unknown as GenerateOptions), images)
-  assert.equal(offloaded[0]?.content, '[image omitted: screenshot.png]')
+  const offloadedTool = offloaded.find((message) => message.role === 'tool')
+  assert.equal(offloadedTool?.content, '[image omitted: screenshot.png]')
 })
 
 test('images are rejected with a clear code', () => {

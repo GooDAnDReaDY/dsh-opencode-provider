@@ -1,3 +1,13 @@
+## 0.5.58 (2026-12-29)
+
+### Added
+- **Cross-transport message sanitizer (#257)**: all four request builders share an immutable sanitizer that turns orphan tool results into safe user text, injects `[tool execution interrupted]` for unclosed tool calls, drops unsigned/foreign thinking where the target transport cannot accept it, removes empty text blocks, merges consecutive same-role messages for Anthropic/Google and normalizes tool-call ids for Anthropic/Google.
+- **Cross-model fallback (#239)**: opt-in `fallbackEnabled`, `fallbackChains` and `fallbackOn` (`rate_limit`, `quota`, `server_error`, `timeout`); up to three transitions, cycle guard, image capability filtering and per-transport body rebuild. Routing trace and request log record actual and requested models; analytics re-attributes fallback tokens and cost to the served model when request usage is available. Settings UI validates cycles and unknown model ids (EN/ZH).
+- **Mid-stream recovery (#243)**: `FirstOutputGate` retries a broken, empty or stalled stream before the first useful output (non-empty text/reasoning delta or valid completed tool call), classifies `overloaded_error`/`rate_limit_error`/`api_error`/`server_error` as retriable, hides partial first tool calls and never retries after useful output. New `midStreamRetryEnabled` (default on) and `firstTokenTimeoutMs` (default 0) settings; request log records `retryReason` and `attempts`.
+
+### Fixed
+- Audit remediation (#268–#274): config record normalizers skip prototype keys (`__proto__`, `constructor`, `prototype`); self-referential fallback chains are rejected by `/config` instead of silently dropped; `firstTokenTimeoutMs` works independently of `midStreamRetryEnabled`; SSE quota wording keeps `QUOTA` precedence over `api_error`/`server_error` types; OpenAPI and README schemas synced; unused imports removed; fallback settings card has render-level EN/ZH coverage.
+
 ## 0.5.57 (2026-12-27)
 
 ### Compatibility

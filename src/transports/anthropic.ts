@@ -11,8 +11,10 @@ import {
 import type { EffectiveModel } from '../catalog.ts'
 import { effectiveMaxTokens } from '../catalog.ts'
 import type { ResolvedConfig } from '../config.ts'
+import { classifyStreamError } from '../errors.ts'
 import { filePlaceholder } from '../files.ts'
 import { offloadPlaceholder, type ImageMap } from '../images.ts'
+import { sanitizeMessages } from '../messages.ts'
 import { normalizeToolParameters } from '../tool-schema.ts'
 import { sseEvents } from './sse.ts'
 import { toolCallId, toolCallName } from './tool-call.ts'
@@ -99,7 +101,7 @@ function buildAnthropicMessages(
   if (options.system !== undefined && options.system !== '') system.push(options.system)
   const messages: AnthropicMessage[] = []
 
-  for (const message of options.messages) {
+  for (const message of sanitizeMessages(options.messages, 'anthropic')) {
     if (message.role === 'system' || message.role === 'developer') {
       const text = textOnly(message.content)
       if (text !== '') system.push(text)
@@ -107,7 +109,10 @@ function buildAnthropicMessages(
     }
 
     if (message.role === 'user') {
-      messages.push({ role: 'user', content: contentParts(message.content, images) })
+      const parts = contentParts(message.content, images)
+      const previous = messages.at(-1)
+      if (previous?.role === 'user') previous.content.push(...parts)
+      else messages.push({ role: 'user', content: parts })
       continue
     }
 
@@ -119,11 +124,8 @@ function buildAnthropicMessages(
         ...(message.isError === true ? { is_error: true } : {}),
       }
       const previous = messages.at(-1)
-      if (previous?.role === 'user' && previous.content.every((block) => block.type === 'tool_result')) {
-        previous.content.push(result)
-      } else {
-        messages.push({ role: 'user', content: [result] })
-      }
+      if (previous?.role === 'user') previous.content.push(result)
+      else messages.push({ role: 'user', content: [result] })
       continue
     }
 
@@ -151,7 +153,9 @@ function buildAnthropicMessages(
         })
       }
     }
-    if (content.length > 0) messages.push({ role: 'assistant', content })
+    const previous = messages.at(-1)
+    if (content.length > 0 && previous?.role === 'assistant') previous.content.push(...content)
+    else if (content.length > 0) messages.push({ role: 'assistant', content })
   }
 
   return {
@@ -283,10 +287,11 @@ export async function* parseAnthropicStream(
       continue
     }
     if (event.type === 'error') {
-      throw new LlmError(
-        `OpenCode Anthropic error: ${event.error?.message ?? 'unknown error'}`,
-        'PROVIDER_HTTP_ERROR',
-      )
+      throw classifyStreamError({ error: event.error ?? { message: 'unknown error' } })
+        ?? new LlmError(
+          `OpenCode Anthropic error: ${event.error?.message ?? 'unknown error'}`,
+          'PROVIDER_HTTP_ERROR',
+        )
     }
     if (event.type === 'message_start') {
       inputUsage = event.message?.usage

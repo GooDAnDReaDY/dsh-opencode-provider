@@ -11,7 +11,7 @@ export const DEFAULT_GO_API_BASE = 'https://opencode.ai/inference/go'
 export const DEFAULT_GO_ZEN_BASE = 'https://opencode.ai/zen/go/v1'
 export const DEFAULT_USAGE_URL = 'https://opencode.ai/zen/go/v1/usage'
 export const DEFAULT_AUTH_ENTRY = 'opencode-go'
-export const DEFAULT_USER_AGENT = 'dsh-opencode-provider/0.5.57'
+export const DEFAULT_USER_AGENT = 'dsh-opencode-provider/0.5.58'
 export const DEFAULT_MAX_TOOLS = 128
 export const DEFAULT_CONTEXT_WINDOW = 262_144
 export const DEFAULT_MAX_TOKENS = 32_768
@@ -28,6 +28,8 @@ export const MAX_ACCOUNTS = 20
 export type TransportId = 'openai-chat' | 'openai-responses' | 'anthropic' | 'google'
 export type UsageDisplay = 'auto' | 'always' | 'off'
 export type CommandLocale = 'en' | 'zh'
+export type FallbackTrigger = 'rate_limit' | 'quota' | 'server_error' | 'timeout'
+export const DEFAULT_FALLBACK_ON: readonly FallbackTrigger[] = ['rate_limit', 'quota', 'server_error']
 
 export interface AccountConfig {
   label?: string
@@ -131,6 +133,16 @@ export interface Config {
   userAgent?: string
   /** Maximum tool declarations sent per request (16–512); defaults to 128. */
   maxTools?: number
+  /** Cross-model fallback cascade; off by default. */
+  fallbackEnabled?: boolean
+  /** Primary model id -> ordered fallback model ids. */
+  fallbackChains?: Record<string, string[]>
+  /** Error classes that trigger a cross-model fallback. */
+  fallbackOn?: FallbackTrigger[]
+  /** Retry a broken stream before any useful output is emitted. */
+  midStreamRetryEnabled?: boolean
+  /** First-token deadline in ms; 0 disables the deadline. */
+  firstTokenTimeoutMs?: number
 }
 
 function markVolatile<T>(schema: T): T {
@@ -191,6 +203,12 @@ export const Config: z<Config> = z.object({
   showSwitchNotice: markVolatile(z.boolean().default(false)),
   userAgent: markVolatile(z.string().default(DEFAULT_USER_AGENT)),
   maxTools: markVolatile(z.number().min(16).max(512).default(DEFAULT_MAX_TOOLS)),
+  fallbackEnabled: markVolatile(z.boolean().default(false)),
+  fallbackChains: markVolatile(z.dict(z.array(z.string())).default({})),
+  fallbackOn: markVolatile(z.array(z.union(['rate_limit', 'quota', 'server_error', 'timeout']))
+    .default(['rate_limit', 'quota', 'server_error'])),
+  midStreamRetryEnabled: markVolatile(z.boolean().default(true)),
+  firstTokenTimeoutMs: markVolatile(z.number().min(0).max(2_147_483_647).step(1).default(0)),
 })
 
 export interface ResolvedConfig {
@@ -237,6 +255,11 @@ export interface ResolvedConfig {
   showSwitchNotice: boolean
   userAgent: string
   maxTools: number
+  fallbackEnabled: boolean
+  fallbackChains: Readonly<Record<string, readonly string[]>>
+  fallbackOn: readonly FallbackTrigger[]
+  midStreamRetryEnabled: boolean
+  firstTokenTimeoutMs: number
 }
 
 /** Read each volatile field through its live reference, if the loader installed one. */
@@ -244,6 +267,7 @@ export function unwrapVolatileConfig(config: Config): Config {
   const source = config as Record<string, unknown>
   const out: Record<string, unknown> = {}
   for (const key of Object.keys(source)) {
+    if (!isSafeMapKey(key)) continue
     const value = source[key]
     out[key] = value !== null
       && typeof value === 'object'
@@ -254,6 +278,10 @@ export function unwrapVolatileConfig(config: Config): Config {
   return out as Config
 }
 
+export function isSafeMapKey(key: string): boolean {
+  return key !== '__proto__' && key !== 'constructor' && key !== 'prototype'
+}
+
 function positiveInt(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.trunc(value) : fallback
 }
@@ -262,7 +290,7 @@ function stringRecord(value: unknown): Record<string, string> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
   const out: Record<string, string> = {}
   for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry === 'string' && entry !== '') out[key] = entry
+    if (isSafeMapKey(key) && typeof entry === 'string' && entry !== '') out[key] = entry
   }
   return out
 }
@@ -271,7 +299,7 @@ function numberRecord(value: unknown): Record<string, number> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
   const out: Record<string, number> = {}
   for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry === 'number' && Number.isInteger(entry) && entry > 0) out[key] = entry
+    if (isSafeMapKey(key) && typeof entry === 'number' && Number.isInteger(entry) && entry > 0) out[key] = entry
   }
   return out
 }
@@ -280,7 +308,7 @@ function nonNegativeNumberRecord(value: unknown): Record<string, number> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
   const out: Record<string, number> = {}
   for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry === 'number' && Number.isInteger(entry) && entry >= 0) out[key] = entry
+    if (isSafeMapKey(key) && typeof entry === 'number' && Number.isInteger(entry) && entry >= 0) out[key] = entry
   }
   return out
 }
@@ -289,18 +317,49 @@ function booleanRecord(value: unknown): Record<string, boolean> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
   const out: Record<string, boolean> = {}
   for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry === 'boolean') out[key] = entry
+    if (isSafeMapKey(key) && typeof entry === 'boolean') out[key] = entry
   }
   return out
 }
 
 const TRANSPORTS = new Set<TransportId>(['openai-chat', 'openai-responses', 'anthropic', 'google'])
+const FALLBACK_TRIGGERS = new Set<FallbackTrigger>(['rate_limit', 'quota', 'server_error', 'timeout'])
+
+function fallbackChainsRecord(value: unknown): Record<string, string[]> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
+  const out: Record<string, string[]> = {}
+  for (const [key, entry] of Object.entries(value)) {
+    const model = key.trim()
+    if (!isSafeMapKey(model) || model === '' || !Array.isArray(entry)) continue
+    const targets: string[] = []
+    for (const target of entry) {
+      if (typeof target !== 'string') continue
+      const id = target.trim()
+      if (id === '' || id === model || targets.includes(id)) continue
+      targets.push(id)
+    }
+    if (targets.length > 0) out[model] = targets
+  }
+  return out
+}
+
+function fallbackTriggers(value: unknown): FallbackTrigger[] {
+  if (!Array.isArray(value)) return [...DEFAULT_FALLBACK_ON]
+  const out: FallbackTrigger[] = []
+  for (const entry of value) {
+    if (typeof entry === 'string' && FALLBACK_TRIGGERS.has(entry as FallbackTrigger)
+      && !out.includes(entry as FallbackTrigger)) {
+      out.push(entry as FallbackTrigger)
+    }
+  }
+  return out
+}
 
 function transportRecord(value: unknown): Record<string, TransportId> {
   const raw = stringRecord(value)
   const out: Record<string, TransportId> = {}
   for (const [key, entry] of Object.entries(raw)) {
-    if (TRANSPORTS.has(entry as TransportId)) out[key] = entry as TransportId
+    if (isSafeMapKey(key) && TRANSPORTS.has(entry as TransportId)) out[key] = entry as TransportId
   }
   return out
 }
@@ -390,5 +449,14 @@ export function resolveConfig(config: Config): ResolvedConfig {
     maxTools: typeof config.maxTools === 'number' && Number.isFinite(config.maxTools)
       ? Math.max(16, Math.min(512, Math.trunc(config.maxTools)))
       : DEFAULT_MAX_TOOLS,
+    fallbackEnabled: config.fallbackEnabled === true,
+    fallbackChains: fallbackChainsRecord(config.fallbackChains),
+    fallbackOn: fallbackTriggers(config.fallbackOn),
+    midStreamRetryEnabled: config.midStreamRetryEnabled !== false,
+    firstTokenTimeoutMs: typeof config.firstTokenTimeoutMs === 'number'
+      && Number.isFinite(config.firstTokenTimeoutMs)
+      && config.firstTokenTimeoutMs >= 0
+      ? Math.trunc(config.firstTokenTimeoutMs)
+      : 0,
   }
 }

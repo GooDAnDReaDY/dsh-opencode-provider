@@ -1,3 +1,4 @@
+import type { FallbackTrigger } from '../config.ts'
 import type { HostState, ProxyMode, TransportId } from './api.ts'
 
 export interface Draft {
@@ -41,6 +42,57 @@ export interface Draft {
   filterModelsByPlan: boolean
   showAll: boolean
   modelTransports: Record<string, TransportId | ''>
+  fallbackEnabled: boolean
+  fallbackChains: Array<{ model: string; targets: string }>
+  fallbackOn: FallbackTrigger[]
+  midStreamRetryEnabled: boolean
+  firstTokenTimeoutMs: string
+}
+
+export function parseChainTargets(text: string): string[] {
+  const out: string[] = []
+  for (const part of text.split(/[,\n]/)) {
+    const id = part.trim()
+    if (id !== '' && !out.includes(id)) out.push(id)
+  }
+  return out
+}
+
+export interface FallbackDraftValidation {
+  cycle: boolean
+  unknown: string[]
+}
+
+export function validateFallbackDraft(
+  rows: ReadonlyArray<{ model: string; targets: string }>,
+  knownModelIds: readonly string[],
+): FallbackDraftValidation {
+  const chains: Record<string, string[]> = {}
+  const unknown: string[] = []
+  for (const row of rows) {
+    const model = row.model.trim()
+    if (model === '') continue
+    const targets = parseChainTargets(row.targets)
+    if (targets.length > 0) chains[model] = targets
+    if (knownModelIds.length > 0 && !knownModelIds.includes(model) && !unknown.includes(model)) unknown.push(model)
+    for (const target of targets) {
+      if (knownModelIds.length > 0 && !knownModelIds.includes(target) && !unknown.includes(target)) unknown.push(target)
+    }
+  }
+  const visiting = new Set<string>()
+  const visited = new Set<string>()
+  let cycle = false
+  const visit = (node: string): void => {
+    if (cycle) return
+    if (visiting.has(node)) { cycle = true; return }
+    if (visited.has(node)) return
+    visiting.add(node)
+    for (const target of chains[node] ?? []) visit(target)
+    visiting.delete(node)
+    visited.add(node)
+  }
+  for (const key of Object.keys(chains)) visit(key)
+  return { cycle, unknown }
 }
 
 export function draftOf(state: HostState): Draft {
@@ -90,6 +142,14 @@ export function draftOf(state: HostState): Draft {
     filterModelsByPlan: state.config.filterModelsByPlan,
     showAll: state.config.visibleModels.length === 0,
     modelTransports: { ...state.config.modelTransports },
+    fallbackEnabled: state.config.fallbackEnabled === true,
+    fallbackChains: Object.entries(state.config.fallbackChains ?? {}).map(([model, targets]) => ({
+      model,
+      targets: Array.isArray(targets) ? targets.join(', ') : '',
+    })),
+    fallbackOn: Array.isArray(state.config.fallbackOn) ? [...state.config.fallbackOn] : [],
+    midStreamRetryEnabled: state.config.midStreamRetryEnabled !== false,
+    firstTokenTimeoutMs: String(state.config.firstTokenTimeoutMs ?? 0),
   }
 }
 
@@ -159,6 +219,15 @@ export function patchOf(draft: Draft): Record<string, unknown> {
     modelTransports: Object.fromEntries(
       Object.entries(draft.modelTransports).filter(([, value]) => value !== ''),
     ),
+    fallbackEnabled: draft.fallbackEnabled,
+    fallbackChains: Object.fromEntries(
+      draft.fallbackChains
+        .map((row) => [row.model.trim(), parseChainTargets(row.targets)] as const)
+        .filter(([model, targets]) => model !== '' && targets.length > 0),
+    ),
+    fallbackOn: [...draft.fallbackOn],
+    midStreamRetryEnabled: draft.midStreamRetryEnabled,
+    firstTokenTimeoutMs: numberOrNull(draft.firstTokenTimeoutMs),
   }
 }
 

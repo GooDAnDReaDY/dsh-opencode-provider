@@ -1,9 +1,4 @@
-import { bestEffort } from './best-effort.js'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { mkdir, rename, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
 
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import {
@@ -18,6 +13,7 @@ import {
   type LlmResolvedModelInfo,
   type ResolvedRetryPolicy,
   type StreamChunk,
+  type TokenUsage,
 } from '@deepseek-ai/dsh-llm'
 
 import {
@@ -33,24 +29,32 @@ import type { ResolvedConfig } from './config.ts'
 import type { KeyResolver, ResolvedKey } from './credentials.ts'
 import { classifyResponseError } from './errors.ts'
 import { hasImages, resolveImages, type ImageMap } from './images.ts'
-import { buildChatBody } from './messages.ts'
-import { CONSOLE_PROVIDER, GO_PROVIDER } from './provider-ids.ts'
+import { buildChatBody, sanitizeMessagesReport } from './messages.ts'
+import { CONSOLE_PROVIDER } from './provider-ids.ts'
 import { endpointFor, isGoProvider } from './routing.ts'
 import { recordRequest as defaultRecordRequest, type RequestOutcome } from './request-log.ts'
-import { advertisedEfforts, atomicWriteFile, defaultCooldownPath, defaultStickyPath, loadCooldownFile, persistJson, pruneMap } from './adapter-state.ts'
+import { advertisedEfforts, defaultCooldownPath, defaultStickyPath } from './adapter-state.ts'
+import { CooldownStore, type AccountHealth } from './adapter-cooldowns.ts'
+import { StickyStore } from './adapter-sticky.ts'
+import { fallbackTriggerAllows, resolveFallbackSequence } from './fallback-chains.ts'
 import { openCodeSessionId } from './session-id.ts'
+import { FirstOutputGate, midStreamRetryReason, type MidStreamRetryReason } from './stream-recovery.ts'
 import { limitToolsResult } from './tools.ts'
 import { buildAnthropicBody, parseAnthropicStream } from './transports/anthropic.ts'
 import { buildGoogleBody, parseGoogleStream } from './transports/google.ts'
 import { parseChatStream } from './transports/openai-chat.ts'
 import { buildResponsesBody, parseResponsesStream } from './transports/responses.ts'
 
-export type RoutingReason = 'rule' | 'sticky' | 'pinned' | 'promoted' | 'default' | 'rotation' | 'quota-fallback'
+const MAX_MIDSTREAM_RETRIES = 5
+
+export type RoutingReason = 'rule' | 'sticky' | 'pinned' | 'promoted' | 'default' | 'rotation' | 'quota-fallback' | 'model-fallback'
 
 export interface RoutingTraceEntry {
   readonly at: number
   readonly provider: string
   readonly model: string
+  /** Original requested model when cross-model fallback served another one. */
+  readonly requestedModel?: string
   readonly account: string
   /** DSH session id; never prompt content. */
   readonly session?: string
@@ -81,46 +85,22 @@ export interface OpenCodeAdapterDeps {
   readonly stickyPath?: string
   /** Receives a one-time warning when the provider tool limit drops tools. */
   readonly warn?: (message: string) => void
+  /** Diagnostic sink for debug-level sanitizer and routing notes. */
+  readonly debug?: (message: string) => void
 }
-
-/** Efforts the selected transport actually honors on the wire. */
-
-
-
-
-
-
-
 
 export class OpenCodeAdapter extends LlmAdapter {
   private readonly fetchImpl: typeof fetch
-  private readonly cooldownPath: string
-  private readonly stickyPath: string
-  private cooldownWrites: Promise<void> = Promise.resolve()
-  private stickyWrites: Promise<void> = Promise.resolve()
-  /** key fingerprint → cooldown deadline and the rejection that caused it. */
-  private readonly cooldowns = new Map<string, { until: number; reason: string }>()
-  /** key + model → short soft rejection; other models stay usable. */
-  private readonly modelCooldowns = new Map<string, { until: number; reason: string }>()
-  private readonly sticky = new Map<string, {
-    fingerprint: string
-    label: string
-    provider: string
-    model: string
-    at: number
-  }>()
-  /** provider → fingerprint of the account that last served a request. */
-  private readonly lastGood = new Map<string, string>()
+  private readonly cooldowns: CooldownStore
+  private readonly sticky: StickyStore
   private readonly routing: RoutingTraceEntry[] = []
   private warnedTools = false
 
   constructor(private readonly deps: OpenCodeAdapterDeps) {
     super()
     this.fetchImpl = deps.fetchImpl ?? ((input, init) => globalThis.fetch(input, init))
-    this.cooldownPath = deps.cooldownPath ?? defaultCooldownPath()
-    this.stickyPath = deps.stickyPath ?? defaultStickyPath()
-    this.loadCooldowns()
-    this.loadSticky()
+    this.cooldowns = new CooldownStore(deps.cooldownPath ?? defaultCooldownPath(), deps.warn)
+    this.sticky = new StickyStore(deps.stickyPath ?? defaultStickyPath(), deps.warn)
   }
 
   override providerInfo(provider: string): LlmProviderInfo {
@@ -214,49 +194,42 @@ export class OpenCodeAdapter extends LlmAdapter {
       throw new Error(`OpenCode route "${options.provider}" is disabled`)
     }
     const runStartedAt = Date.now()
-    const model = effectiveModel(options.model, config)
+    const requestedModel = options.model
     const sessionId = openCodeSessionId(options)
     const traceSession = options.sessionId === undefined ? '' : String(options.sessionId)
     const rawKeys = orderKeysForModel(
       this.deps.resolveKeys !== undefined
         ? await this.deps.resolveKeys(options.provider)
         : [await this.deps.resolveKey(options.provider)],
-      options.model,
+      requestedModel,
       config.modelAccountRules,
     )
-    const rule = matchModelAccount(options.model, config.modelAccountRules)
-    let keys = rawKeys
-    let reason: RoutingReason = rule === undefined ? 'default' : 'rule'
+    const rule = matchModelAccount(requestedModel, config.modelAccountRules)
+    let primaryKeys = rawKeys
+    let baseReason: RoutingReason = rule === undefined ? 'default' : 'rule'
     if (fallback) {
-      reason = 'quota-fallback'
+      baseReason = 'quota-fallback'
     } else if (config.activeAccount !== '') {
-      reason = 'pinned'
+      baseReason = 'pinned'
     } else if (rule === undefined) {
-      const previous = config.stickySession ? this.sticky.get(sessionId) : undefined
+      const previous = config.stickySession ? this.sticky.sticky.get(sessionId) : undefined
       if (previous !== undefined) {
         const preferred = rawKeys.find((entry) => this.keyId(entry.key) === previous.fingerprint)
         if (preferred !== undefined) {
-          keys = [preferred, ...rawKeys.filter((entry) => entry !== preferred)]
-          reason = 'sticky'
+          primaryKeys = [preferred, ...rawKeys.filter((entry) => entry !== preferred)]
+          baseReason = 'sticky'
         }
-      } else if (this.lastGood.has(options.provider)) {
-        const preferred = rawKeys.find((entry) => this.keyId(entry.key) === this.lastGood.get(options.provider))
+      } else if (this.sticky.lastGood.has(options.provider)) {
+        const preferred = rawKeys.find((entry) => this.keyId(entry.key) === this.sticky.lastGood.get(options.provider))
         if (preferred !== undefined && rawKeys[0] !== preferred) {
-          keys = [preferred, ...rawKeys.filter((entry) => entry !== preferred)]
-          reason = 'promoted'
+          primaryKeys = [preferred, ...rawKeys.filter((entry) => entry !== preferred)]
+          baseReason = 'promoted'
         }
       }
     }
-    const eligible = fallback
-      ? keys
-      : keys.filter((entry) => !this.coolingDown(entry.key) && !this.modelCoolingDown(entry.key, options.model))
-    const ordered = eligible.length > 0 ? eligible : keys
-    const candidates = config.autoSwitch ? ordered : ordered.slice(0, 1)
-    const forced = !fallback && eligible.length === 0
-    const initial = candidates[0]
-    const url = endpointFor(options.provider, model.transport, options.model, config)
-    let images: ImageMap | undefined
+
     let bodyOptions: GenerateOptions = options
+    let images: ImageMap | undefined
     if (hasImages(options)) {
       const store = this.deps.resolveAttachments?.()
       if (store === undefined) {
@@ -272,7 +245,7 @@ export class OpenCodeAdapter extends LlmAdapter {
           : new LlmError('OpenCode request was aborted before image preparation', 'TRANSPORT')
       }
       let timedOut = false
-      const onAbort = (): void => preparation.abort(options.signal?.reason)
+      const onAbort = (): void => { preparation.abort(options.signal?.reason) }
       options.signal?.addEventListener('abort', onAbort, { once: true })
       const timer = setTimeout(() => {
         timedOut = true
@@ -314,133 +287,225 @@ export class OpenCodeAdapter extends LlmAdapter {
       }
       bodyOptions = { ...bodyOptions, tools: limited }
     }
-    const body = model.transport === 'openai-chat'
-      ? buildChatBody(bodyOptions, model, config, images)
-      : model.transport === 'anthropic'
-        ? buildAnthropicBody(bodyOptions, model, config, images)
-        : model.transport === 'openai-responses'
-          ? buildResponsesBody(bodyOptions, model, config, images)
-          : buildGoogleBody(bodyOptions, model, config, images)
 
+    const sequence = fallback
+      ? [requestedModel]
+      : resolveFallbackSequence(requestedModel, config, { hasImages: hasImages(options) })
     let lastError: LlmError | undefined
-    let lastAccount = initial?.label ?? 'default'
+    let lastAccount = primaryKeys[0]?.label ?? 'default'
+    let lastModel = requestedModel
     let loggedAny = false
-    for (const [index, entry] of candidates.entries()) {
-      if (!fallback && !forced
-        && (this.coolingDown(entry.key) || this.modelCoolingDown(entry.key, options.model))) continue
-      lastAccount = entry.label ?? 'default'
-      const attemptReason: RoutingReason = index === 0 ? reason : 'rotation'
-      const attemptStartedAt = Date.now()
-      let started = false
-      let responseFailure = false
-      let firstChunkAt: number | undefined
-      let logged = false
-      const logAttempt = (ok: boolean, errorCode?: string): void => {
-        if (logged) return
-        logged = true
-        loggedAny = true
-        record(
-          options.provider,
-          options.model,
-          options.purpose,
-          entry.label ?? 'default',
-          attemptReason,
-          {
+    let midStreamRetries = 0
+    let attemptCount = 0
+
+    seqLoop: for (const [seqIndex, targetModel] of sequence.entries()) {
+      lastModel = targetModel
+      const model = effectiveModel(targetModel, config)
+      const url = endpointFor(options.provider, model.transport, targetModel, config)
+      const sanitized = sanitizeMessagesReport(bodyOptions.messages, model.transport)
+      if (sanitized.totalFixes > 0) {
+        const fixes = Object.entries(sanitized.fixes).map(([key, value]) => `${key}=${value}`).join(', ')
+        this.deps.debug?.(`llm-opencode: sanitized history for ${targetModel} (${model.transport}): ${fixes}`)
+      }
+      const modelOptions: GenerateOptions = { ...bodyOptions, model: targetModel, messages: sanitized.messages }
+      const body = model.transport === 'openai-chat'
+        ? buildChatBody(modelOptions, model, config, images)
+        : model.transport === 'anthropic'
+          ? buildAnthropicBody(modelOptions, model, config, images)
+          : model.transport === 'openai-responses'
+            ? buildResponsesBody(modelOptions, model, config, images)
+            : buildGoogleBody(modelOptions, model, config, images)
+
+      const baseKeys = seqIndex === 0 ? primaryKeys : rawKeys
+      const keys = orderKeysForModel(baseKeys, targetModel, config.modelAccountRules)
+      let reason: RoutingReason = seqIndex === 0 ? baseReason : 'model-fallback'
+      if (fallback) reason = 'quota-fallback'
+      const eligible = fallback
+        ? keys
+        : keys.filter((entry) => !this.coolingDown(entry.key) && !this.modelCoolingDown(entry.key, targetModel))
+      const canCascade = seqIndex < sequence.length - 1
+      if (!fallback && eligible.length === 0 && canCascade) {
+        lastAccount = keys[0]?.label ?? 'default'
+        lastError = new LlmError('all accounts are cooling down for this model', 'RATE_LIMIT')
+        this.pushTrace({
+          at: Date.now(), provider: options.provider, model: targetModel,
+          ...(targetModel === requestedModel ? {} : { requestedModel }),
+          account: lastAccount, ...(traceSession === '' ? {} : { session: traceSession }),
+          reason, fallback, ok: false, error: lastError.code,
+        })
+        continue seqLoop
+      }
+      const ordered = eligible.length > 0 ? eligible : keys
+      const candidates = (config.autoSwitch || fallback) ? ordered : ordered.slice(0, 1)
+      const forced = !fallback && eligible.length === 0
+      let modelFailure: LlmError | undefined
+
+      for (const [index, entry] of candidates.entries()) {
+        if (!fallback && !forced
+          && (this.coolingDown(entry.key) || this.modelCoolingDown(entry.key, targetModel))) continue
+        attemptCount += 1
+        lastAccount = entry.label ?? 'default'
+        const attemptReason: RoutingReason = index === 0 ? reason : 'rotation'
+        const attemptStartedAt = Date.now()
+        let responseFailure = false
+        let firstChunkAt: number | undefined
+        let logged = false
+        let gate: FirstOutputGate | undefined
+        let firstTokenTimedOut = false
+        let firstTokenTimer: NodeJS.Timeout | undefined
+        let retryReason: MidStreamRetryReason | undefined
+        let attemptUsage: TokenUsage | undefined
+        let attemptSignal: AbortSignal | undefined = options.signal
+        if (!fallback && config.firstTokenTimeoutMs > 0) {
+          const controller = new AbortController()
+          const timeoutMs = config.firstTokenTimeoutMs
+          firstTokenTimer = setTimeout(() => {
+            firstTokenTimedOut = true
+            controller.abort(new LlmError(`OpenCode first token timeout after ${timeoutMs}ms`, 'TIMEOUT'))
+          }, timeoutMs)
+          firstTokenTimer.unref?.()
+          attemptSignal = options.signal === undefined
+            ? controller.signal
+            : AbortSignal.any([options.signal, controller.signal])
+        }
+        const clearFirstToken = (): void => {
+          if (firstTokenTimer === undefined) return
+          clearTimeout(firstTokenTimer)
+          firstTokenTimer = undefined
+        }
+        const logAttempt = (ok: boolean, errorCode?: string): void => {
+          if (logged) return
+          logged = true
+          loggedAny = true
+          record(options.provider, targetModel, options.purpose, entry.label ?? 'default', attemptReason, {
             at: attemptStartedAt,
             ok,
             latencyMs: Math.max(0, Date.now() - attemptStartedAt),
-            ...(firstChunkAt === undefined
-              ? {}
-              : { ttftMs: Math.max(0, firstChunkAt - attemptStartedAt) }),
+            ...(firstChunkAt === undefined ? {} : { ttftMs: Math.max(0, firstChunkAt - attemptStartedAt) }),
             ...(errorCode === undefined ? {} : { error: errorCode }),
-          },
-        )
-      }
-      try {
-        const response = await this.send(
-          url,
-          entry.key,
-          sessionId,
-          model.transport,
-          body,
-          config,
-          options.signal,
-        )
-        if (!response.ok) {
-          const text = await response.text().catch(() => '')
-          const error = classifyResponseError(response.status, text, response.headers)
-          lastError = error
-          logAttempt(false, error.code)
-          const canRotate = index < candidates.length - 1
-          const retryable = error.code === 'INVALID_CREDENTIAL'
-            || error.code === 'RATE_LIMIT'
-            || error.code === 'QUOTA'
-          if (retryable) {
-            // Quota/free-tier is scoped to key+model; an invalid key remains
-            // account-wide.
-            if (!fallback) this.markRejection(entry.key, options.model, response.status, response.headers, error.code)
-            responseFailure = true
-            if (canRotate) continue
+            attempts: attemptCount,
+            ...(targetModel === requestedModel ? {} : { requestedModel }),
+            ...(retryReason === undefined ? {} : { retryReason }),
+            ...(traceSession === '' ? {} : { session: traceSession }),
+            ...(attemptUsage === undefined
+              ? {}
+              : {
+                  inputTokens: attemptUsage.inputTokens,
+                  outputTokens: attemptUsage.outputTokens,
+                  ...(attemptUsage.cacheReadTokens === undefined ? {} : { cacheReadTokens: attemptUsage.cacheReadTokens }),
+                  ...(attemptUsage.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: attemptUsage.cacheWriteTokens }),
+                }),
+          })
+        }
+        try {
+          const response = await this.send(url, entry.key, sessionId, model.transport, body, config, attemptSignal)
+          if (!response.ok) {
+            const text = await response.text().catch(() => '')
+            const error = classifyResponseError(response.status, text, response.headers)
+            lastError = error
+            modelFailure = error
+            logAttempt(false, error.code)
+            const canRotate = index < candidates.length - 1
+            const retryable = error.code === 'INVALID_CREDENTIAL'
+              || error.code === 'RATE_LIMIT'
+              || error.code === 'QUOTA'
+            if (retryable) {
+              if (!fallback) this.markRejection(entry.key, targetModel, response.status, response.headers, error.code)
+              responseFailure = true
+              if (canRotate) continue
+            }
+            throw error
           }
-          throw error
-        }
-
-        for await (const chunk of this.parse(response, model.transport, config, options.signal)) {
-          if (firstChunkAt === undefined) firstChunkAt = Date.now()
-          started = true
-          yield chunk
-        }
-        logAttempt(true)
-        this.rememberSticky(sessionId, options, entry)
-        this.rememberGood(options.provider, entry)
-        this.pushTrace({
-          at: Date.now(),
-          provider: options.provider,
-          model: options.model,
-          account: entry.label ?? 'default',
-          ...(traceSession === '' ? {} : { session: traceSession }),
-          reason: attemptReason,
-          fallback,
-          ok: true,
-        })
-        return
-      } catch (error) {
-        const classified = error instanceof LlmError ? error : new LlmError(
-          error instanceof Error ? error.message : 'OpenCode request failed',
-          'TRANSPORT',
-          { cause: error },
-        )
-        logAttempt(false, classified.code)
-        if (started || options.signal?.aborted === true) {
+          gate = new FirstOutputGate()
+          for await (const chunk of this.parse(response, model.transport, config, attemptSignal)) {
+            if (firstChunkAt === undefined) firstChunkAt = Date.now()
+            if (chunk.type === 'usage') attemptUsage = chunk.usage
+            for (const outgoing of gate.push(chunk)) {
+              clearFirstToken()
+              yield outgoing
+            }
+          }
+          clearFirstToken()
+          if (!gate.hasEmitted) {
+            throw new LlmError('OpenCode completed the request without content', 'EMPTY_RESPONSE')
+          }
+          logAttempt(true)
+          this.rememberSticky(sessionId, modelOptions, entry)
+          this.rememberGood(options.provider, entry)
           this.pushTrace({
             at: Date.now(),
             provider: options.provider,
-            model: options.model,
+            model: targetModel,
+            ...(targetModel === requestedModel ? {} : { requestedModel }),
             account: entry.label ?? 'default',
             ...(traceSession === '' ? {} : { session: traceSession }),
             reason: attemptReason,
             fallback,
-            ok: false,
-            error: classified.code,
+            ok: true,
           })
-          throw error
-        }
-        lastError = classified
-        const transient = this.isTransient(classified)
-        if (transient && !responseFailure && !fallback) {
-          this.markRejection(entry.key, options.model, 0, undefined, classified.code)
-        }
-        const canRotate = index < candidates.length - 1 && transient
-        if (!canRotate) {
-          const canFallback = !fallback
-            && config.autoSwitch
-            && config.quotaFallbackModel !== ''
-            && isGoProvider(options.provider)
-            && classified.code === 'QUOTA'
-          if (canFallback) break
-          throw classified
+          return
+        } catch (error) {
+          clearFirstToken()
+          const classified = firstTokenTimedOut
+            ? new LlmError(`OpenCode first token timeout after ${config.firstTokenTimeoutMs}ms`, 'TIMEOUT', { cause: error })
+            : error instanceof LlmError
+              ? error
+              : new LlmError(
+                error instanceof Error ? error.message : 'OpenCode request failed',
+                'TRANSPORT',
+                { cause: error },
+              )
+          const usefulEmitted = gate?.hasEmitted === true
+          if (usefulEmitted || options.signal?.aborted === true) {
+            logAttempt(false, classified.code)
+            this.pushTrace({
+              at: Date.now(), provider: options.provider, model: targetModel,
+              ...(targetModel === requestedModel ? {} : { requestedModel }),
+              account: entry.label ?? 'default',
+              ...(traceSession === '' ? {} : { session: traceSession }),
+              reason: attemptReason, fallback, ok: false, error: classified.code,
+            })
+            throw error
+          }
+          lastError = classified
+          modelFailure = classified
+          const transient = this.isTransient(classified)
+          const streamPhase = !responseFailure && gate !== undefined
+          if (streamPhase) {
+            if (!config.midStreamRetryEnabled || !transient || midStreamRetries >= MAX_MIDSTREAM_RETRIES) {
+              logAttempt(false, classified.code)
+              throw classified
+            }
+            midStreamRetries += 1
+            retryReason = midStreamRetryReason(classified)
+            logAttempt(false, retryReason)
+            if (!fallback) this.markRejection(entry.key, targetModel, 0, undefined, classified.code)
+            const canRotate = index < candidates.length - 1
+            if (canRotate) continue
+            break
+          }
+          logAttempt(false, classified.code)
+          if (transient && !responseFailure && !fallback) {
+            this.markRejection(entry.key, targetModel, 0, undefined, classified.code)
+          }
+          const canRotate = index < candidates.length - 1 && transient
+          if (canRotate) continue
+          break
         }
       }
+
+      const failure = modelFailure ?? lastError
+      if (failure === undefined) break
+      if (canCascade && fallbackTriggerAllows(failure.code, config.fallbackOn)) {
+        this.pushTrace({
+          at: Date.now(), provider: options.provider, model: targetModel,
+          ...(targetModel === requestedModel ? {} : { requestedModel }),
+          account: lastAccount, ...(traceSession === '' ? {} : { session: traceSession }),
+          reason, fallback, ok: false, error: failure.code,
+        })
+        continue seqLoop
+      }
+      break
     }
 
     const finalError = lastError ?? new LlmError(
@@ -448,27 +513,19 @@ export class OpenCodeAdapter extends LlmAdapter {
       'RATE_LIMIT',
     )
     if (!loggedAny) {
-      record(
-        options.provider,
-        options.model,
-        options.purpose,
-        lastAccount,
-        reason,
-        {
-          at: runStartedAt,
-          ok: false,
-          latencyMs: 0,
-          error: finalError.code,
-        },
-      )
+      record(options.provider, lastModel, options.purpose, lastAccount, baseReason, {
+        at: runStartedAt, ok: false, latencyMs: 0, error: finalError.code,
+        ...(lastModel === requestedModel ? {} : { requestedModel }),
+      })
     }
     this.pushTrace({
       at: Date.now(),
       provider: options.provider,
-      model: options.model,
+      model: lastModel,
+      ...(lastModel === requestedModel ? {} : { requestedModel }),
       account: lastAccount,
       ...(traceSession === '' ? {} : { session: traceSession }),
-      reason,
+      reason: baseReason,
       fallback,
       ok: false,
       error: finalError.code,
@@ -495,10 +552,6 @@ export class OpenCodeAdapter extends LlmAdapter {
     entry: ResolvedKey,
   ): void {
     if (!this.deps.config().stickySession) return
-    if (!this.sticky.has(sessionId) && this.sticky.size >= 500) {
-      const oldest = this.sticky.keys().next().value
-      if (oldest !== undefined) this.sticky.delete(oldest)
-    }
     this.sticky.set(sessionId, {
       fingerprint: this.keyId(entry.key),
       label: entry.label ?? 'default',
@@ -506,78 +559,16 @@ export class OpenCodeAdapter extends LlmAdapter {
       model: options.model,
       at: Date.now(),
     })
-    this.persistSticky()
   }
 
   /** Promote the account that actually served the request on the next call. */
   private rememberGood(provider: string, entry: ResolvedKey): void {
-    this.lastGood.set(provider, this.keyId(entry.key))
-    this.persistSticky()
+    this.sticky.setLastGood(provider, this.keyId(entry.key))
   }
 
   /** Await pending sticky persistence writes (tests and shutdown). */
   async flushSticky(): Promise<void> {
-    await this.stickyWrites
-  }
-
-  private loadSticky(): void {
-    try {
-      const parsed = JSON.parse(readFileSync(this.stickyPath, 'utf8')) as { sticky?: unknown; lastGood?: unknown }
-      if (typeof parsed.lastGood === 'object' && parsed.lastGood !== null && !Array.isArray(parsed.lastGood)) {
-        for (const [provider, fingerprint] of Object.entries(parsed.lastGood as Record<string, unknown>)) {
-          if (typeof fingerprint === 'string' && fingerprint !== '') this.lastGood.set(provider, fingerprint)
-        }
-      }
-      const entries = parsed.sticky
-      if (typeof entries !== 'object' || entries === null || Array.isArray(entries)) return
-      for (const [sessionId, value] of Object.entries(entries as Record<string, unknown>)) {
-        if (typeof value !== 'object' || value === null || Array.isArray(value)) continue
-        const record = value as Record<string, unknown>
-        const fingerprint = record.fingerprint
-        const label = record.label
-        const provider = record.provider
-        const model = record.model
-        const at = record.at
-        if (typeof fingerprint !== 'string' || !/^[0-9a-f]{16}$/.test(fingerprint)) continue
-        if (typeof label !== 'string' || label === '') continue
-        if (typeof provider !== 'string' || provider === '') continue
-        if (typeof model !== 'string' || model === '') continue
-        if (typeof at !== 'number' || !Number.isFinite(at)) continue
-        this.sticky.set(sessionId, { fingerprint, label, provider, model, at })
-      }
-      this.pruneSticky()
-    } catch (error) {
-      bestEffort('sticky-routing-state', error)
-      // Missing or corrupt state is ignored; sticky routing is an optimization.
-    }
-  }
-
-  private pruneSticky(): void {
-    const cutoff = Date.now() - 14 * 24 * 60 * 60 * 1000
-    for (const [sessionId, entry] of this.sticky) {
-      if (entry.at < cutoff) this.sticky.delete(sessionId)
-    }
-    const overflow = this.sticky.size - 500
-    if (overflow <= 0) return
-    const oldest = [...this.sticky.entries()]
-      .sort((a, b) => a[1].at - b[1].at)
-      .slice(0, overflow)
-    for (const [sessionId] of oldest) this.sticky.delete(sessionId)
-  }
-
-  private persistSticky(): void {
-    this.pruneSticky()
-    const payload = JSON.stringify({
-      sticky: Object.fromEntries(this.sticky),
-      lastGood: Object.fromEntries(this.lastGood),
-    })
-    this.stickyWrites = this.stickyWrites
-      .then(async () => {
-        await atomicWriteFile(this.stickyPath, payload)
-      })
-      .catch((error) => {
-        this.deps.warn?.(`failed to persist sticky accounts: ${(error as Error)?.message ?? error}`)
-      })
+    await this.sticky.flush()
   }
 
   private pushTrace(entry: RoutingTraceEntry): void {
@@ -659,88 +650,26 @@ export class OpenCodeAdapter extends LlmAdapter {
   }
 
   private coolingDown(key: string): boolean {
-    const id = this.keyId(key)
-    const entry = this.cooldowns.get(id)
-    if (entry === undefined) return false
-    if (entry.until <= Date.now()) {
-      this.cooldowns.delete(id)
-      return false
-    }
-    return true
+    return this.cooldowns.coolingDown(this.keyId(key))
   }
 
   /** Current model-scoped soft cooldown for one key, if any. */
-  modelHealth(key: string, model: string): { coolingUntil: number; reason: string } | undefined {
-    const id = `${this.keyId(key)}:${model}`
-    const entry = this.modelCooldowns.get(id)
-    if (entry === undefined) return undefined
-    if (entry.until <= Date.now()) {
-      this.modelCooldowns.delete(id)
-      return undefined
-    }
-    return { coolingUntil: entry.until, reason: entry.reason }
+  modelHealth(key: string, model: string): AccountHealth | undefined {
+    return this.cooldowns.modelHealth(this.keyId(key), model)
   }
 
   /** Current cooldown for one resolved key, if any. */
-  accountHealth(key: string): { coolingUntil: number; reason: string } | undefined {
-    const id = this.keyId(key)
-    const entry = this.cooldowns.get(id)
-    if (entry !== undefined) {
-      if (entry.until > Date.now()) return { coolingUntil: entry.until, reason: entry.reason }
-      this.cooldowns.delete(id)
-    }
-    // Quota/rate-limit rejections are scoped to key+model; surface the worst
-    // active one so the account row still explains why it is unusable.
-    const prefix = `${id}:`
-    let worst: { coolingUntil: number; reason: string } | undefined
-    for (const [modelId, value] of this.modelCooldowns) {
-      if (!modelId.startsWith(prefix)) continue
-      if (value.until <= Date.now()) continue
-      if (worst === undefined || value.until > worst.coolingUntil) {
-        worst = { coolingUntil: value.until, reason: value.reason }
-      }
-    }
-    return worst
+  accountHealth(key: string): AccountHealth | undefined {
+    return this.cooldowns.accountHealth(this.keyId(key))
   }
 
   /** Await pending cooldown persistence writes (tests and shutdown). */
   async flushCooldowns(): Promise<void> {
-    await this.cooldownWrites
-  }
-
-  private loadCooldowns(): void {
-    loadCooldownFile(this.cooldownPath, this.cooldowns, this.modelCooldowns)
-    this.pruneCooldowns()
-    this.pruneModelCooldowns()
-  }
-
-  private pruneCooldowns(): void {
-    pruneMap(this.cooldowns, 50)
-  }
-
-  private persistCooldowns(): void {
-    this.pruneCooldowns()
-    this.pruneModelCooldowns()
-    const payload = {
-      cooldowns: Object.fromEntries(this.cooldowns),
-      modelCooldowns: Object.fromEntries(this.modelCooldowns),
-    }
-    this.cooldownWrites = persistJson(this.cooldownPath, payload, this.deps.warn, this.cooldownWrites)
-  }
-
-  private pruneModelCooldowns(): void {
-    pruneMap(this.modelCooldowns, 200)
+    await this.cooldowns.flush()
   }
 
   private modelCoolingDown(key: string, model: string): boolean {
-    const id = `${this.keyId(key)}:${model}`
-    const entry = this.modelCooldowns.get(id)
-    if (entry === undefined) return false
-    if (entry.until <= Date.now()) {
-      this.modelCooldowns.delete(id)
-      return false
-    }
-    return true
+    return this.cooldowns.modelCoolingDown(this.keyId(key), model)
   }
 
   private markRejection(
@@ -750,32 +679,7 @@ export class OpenCodeAdapter extends LlmAdapter {
     headers?: Headers,
     code?: string,
   ): void {
-    if (code === 'QUOTA' || code === 'RATE_LIMIT') {
-      this.markModelCooldown(key, model, code, headers)
-      return
-    }
-    this.markCooldown(key, status, headers, code)
-  }
-
-  private markModelCooldown(key: string, model: string, code: string, headers?: Headers): void {
-    const fallbackMs = code === 'QUOTA' ? 5 * 60 * 1000 : 60 * 1000
-    const raw = headers?.get('retry-after')
-    const seconds = raw === null || raw === undefined ? Number.NaN : Number(raw)
-    const delayMs = Number.isFinite(seconds) && seconds > 0
-      ? Math.min(Math.max(seconds * 1000, 1000), 24 * 60 * 60 * 1000)
-      : fallbackMs
-    this.modelCooldowns.set(`${this.keyId(key)}:${model}`, {
-      until: Date.now() + delayMs,
-      reason: code === 'QUOTA' ? 'quota' : 'rate-limit',
-    })
-    this.persistCooldowns()
-  }
-
-  private markCooldown(key: string, status: number, _headers?: Headers, _code?: string): void {
-    const delayMs = status === 401 || status === 403 ? 5 * 60 * 1000 : 30_000
-    const reason = status === 401 || status === 403 ? 'invalid-credential' : 'transport'
-    this.cooldowns.set(this.keyId(key), { until: Date.now() + delayMs, reason })
-    this.persistCooldowns()
+    this.cooldowns.markRejection(this.keyId(key), model, status, headers, code)
   }
 
   private isTransient(error: LlmError): boolean {

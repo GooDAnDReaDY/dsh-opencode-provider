@@ -541,7 +541,7 @@ test('does not record a successful route when the stream breaks after content', 
   await assert.rejects(() => collect(adapter))
   const trace = adapter.routingTrace()
   assert.equal(trace[0]?.ok, false)
-  assert.equal(trace[0]?.error, 'PROVIDER_HTTP_ERROR')
+  assert.equal(trace[0]?.error, 'SERVER')
 })
 
 test('rotates on a usage-limit 429 as well', async () => {

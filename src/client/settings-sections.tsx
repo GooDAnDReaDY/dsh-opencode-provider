@@ -6,10 +6,11 @@
 
 import type { ReactNode } from 'react'
 
+import type { FallbackTrigger } from '../config.ts'
 import type { HostState } from './api.ts'
-import type { Draft } from './settings-draft.ts'
+import { validateFallbackDraft, type Draft } from './settings-draft.ts'
 import { Field } from './settings-widgets.tsx'
-import { ageText, keyStatusClass, keyStatusLabel } from './settings-labels.ts'
+import { keyStatusClass, keyStatusLabel } from './settings-labels.ts'
 
 type T = (key: string) => string
 
@@ -227,6 +228,168 @@ interface AdvancedCardProps {
   removeProxyPassword: () => Promise<void> | void
 }
 
+export function ModelRulesCard({ t, draft, update }: { t: T; draft: Draft; update: (patch: Partial<Draft>) => void }): ReactNode {
+  return (
+    <section className="oc-card">
+      <h3 className="oc-card-title">{t('modelAccountRules')}</h3>
+      <p className="oc-hint">{t('modelAccountRulesHint')}</p>
+      {draft.modelAccountRules.map((rule, index) => (
+        <div className="oc-row" key={index}>
+          <input
+            className="oc-input"
+            placeholder={t('rulePattern')}
+            value={rule.pattern}
+            onChange={(event) => {
+              const modelAccountRules = draft.modelAccountRules.map((entry, i) =>
+                i === index ? { ...entry, pattern: event.target.value } : entry)
+              update({ modelAccountRules })
+            }}
+          />
+          <input
+            className="oc-input"
+            list="oc-account-labels"
+            placeholder={t('ruleAccount')}
+            value={rule.account}
+            onChange={(event) => {
+              const modelAccountRules = draft.modelAccountRules.map((entry, i) =>
+                i === index ? { ...entry, account: event.target.value } : entry)
+              update({ modelAccountRules })
+            }}
+          />
+          <button
+            type="button"
+            className="oc-button oc-button-danger"
+            onClick={() => update({
+              modelAccountRules: draft.modelAccountRules.filter((_, i) => i !== index),
+            })}
+          >
+            {t('removeRule')}
+          </button>
+        </div>
+      ))}
+      <datalist id="oc-account-labels">
+        <option value="default" />
+        {draft.accounts.map((account, index) => account.label.trim() === ''
+          ? null
+          : <option key={`label-${index}`} value={account.label.trim()} />)}
+      </datalist>
+      <button
+        type="button"
+        className="oc-button"
+        onClick={() => update({
+          modelAccountRules: [...draft.modelAccountRules, { pattern: '', account: '' }],
+        })}
+      >
+        {t('addRule')}
+      </button>
+    </section>
+  )
+}
+
+const FALLBACK_TRIGGERS: ReadonlyArray<{ value: FallbackTrigger; label: string }> = [
+  { value: 'rate_limit', label: 'fallbackOnRateLimit' },
+  { value: 'quota', label: 'fallbackOnQuota' },
+  { value: 'server_error', label: 'fallbackOnServerError' },
+  { value: 'timeout', label: 'fallbackOnTimeout' },
+]
+
+export function FallbackCard({
+  t,
+  draft,
+  update,
+  state,
+}: {
+  t: T
+  draft: Draft
+  update: (patch: Partial<Draft>) => void
+  state: HostState
+}): ReactNode {
+  const validation = validateFallbackDraft(draft.fallbackChains, state.models.map((model) => model.id))
+  const toggleTrigger = (trigger: FallbackTrigger): void => {
+    update({
+      fallbackOn: draft.fallbackOn.includes(trigger)
+        ? draft.fallbackOn.filter((entry) => entry !== trigger)
+        : [...draft.fallbackOn, trigger],
+    })
+  }
+  return (
+    <section className="oc-card">
+      <h3 className="oc-card-title">{t('fallbackChains')}</h3>
+      <p className="oc-hint">{t('fallbackChainsHint')}</p>
+      <label className="oc-row">
+        <input
+          type="checkbox"
+          checked={draft.fallbackEnabled}
+          onChange={(event) => update({ fallbackEnabled: event.target.checked })}
+        />
+        <span>{t('fallbackEnabled')}</span>
+      </label>
+      <div className="oc-field">
+        <span className="oc-label">{t('fallbackOn')}</span>
+        <span className="oc-actions">
+          {FALLBACK_TRIGGERS.map((trigger) => (
+            <label key={trigger.value}>
+              <input
+                type="checkbox"
+                checked={draft.fallbackOn.includes(trigger.value)}
+                onChange={() => toggleTrigger(trigger.value)}
+              /> {t(trigger.label)}
+            </label>
+          ))}
+        </span>
+      </div>
+      {validation.cycle ? <div className="oc-error" role="alert">{t('fallbackCycleError')}</div> : null}
+      {validation.unknown.length > 0
+        ? <div className="oc-error" role="alert">{t('fallbackUnknownModel').replace('{model}', validation.unknown.join(', '))}</div>
+        : null}
+      <datalist id="oc-fallback-models">
+        {state.models.map((model) => <option key={model.id} value={model.id} />)}
+      </datalist>
+      {draft.fallbackChains.map((row, index) => (
+        <div className="oc-row" key={index}>
+          <input
+            className="oc-input"
+            list="oc-fallback-models"
+            aria-label={t('fallbackFromModel')}
+            placeholder={t('fallbackFromModel')}
+            value={row.model}
+            onChange={(event) => update({
+              fallbackChains: draft.fallbackChains.map((entry, i) =>
+                i === index ? { ...entry, model: event.target.value } : entry),
+            })}
+          />
+          <input
+            className="oc-input"
+            aria-label={t('fallbackTargets')}
+            placeholder={t('fallbackTargets')}
+            value={row.targets}
+            onChange={(event) => update({
+              fallbackChains: draft.fallbackChains.map((entry, i) =>
+                i === index ? { ...entry, targets: event.target.value } : entry),
+            })}
+          />
+          <button
+            type="button"
+            className="oc-button oc-button-danger"
+            onClick={() => update({
+              fallbackChains: draft.fallbackChains.filter((_, i) => i !== index),
+            })}
+          >
+            {t('removeFallbackChain')}
+          </button>
+        </div>
+      ))}
+      <button
+        type="button"
+        className="oc-button"
+        onClick={() => update({ fallbackChains: [...draft.fallbackChains, { model: '', targets: '' }] })}
+      >
+        {t('addFallbackChain')}
+      </button>
+    </section>
+  )
+}
+
 export function AdvancedCard({ t, draft, update, state, proxyPassword, setProxyPassword, proxyBusy, storeProxyPassword, removeProxyPassword }: AdvancedCardProps): ReactNode {
   return (
     <>
@@ -311,6 +474,24 @@ export function AdvancedCard({ t, draft, update, state, proxyPassword, setProxyP
           </div>
           <Field label={t('maxOutputTokens')} type="number" value={draft.maxOutputTokens} onChange={(value) => update({ maxOutputTokens: value })} />
           <Field label={t('contextWindow')} type="number" value={draft.contextWindow} onChange={(value) => update({ contextWindow: value })} />
+          <div className="oc-field">
+            <span className="oc-label">{t('midStreamRetryEnabled')}</span>
+            <label>
+              <input
+                type="checkbox"
+                checked={draft.midStreamRetryEnabled}
+                onChange={(event) => update({ midStreamRetryEnabled: event.target.checked })}
+              /> {t('midStreamRetryEnabled')}
+            </label>
+            <span className="oc-hint">{t('midStreamRetryEnabledHint')}</span>
+          </div>
+          <Field
+            label={t('firstTokenTimeoutMs')}
+            type="number"
+            hint={t('firstTokenTimeoutMsHint')}
+            value={draft.firstTokenTimeoutMs}
+            onChange={(value) => update({ firstTokenTimeoutMs: value })}
+          />
         </div>
       </section>
     </>
