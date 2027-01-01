@@ -1,16 +1,21 @@
 import type {
+  AccountScheduleConfig,
+  AccountTier,
   CommandLocale,
   FallbackTrigger,
   PromptCachingMode,
   ProxyMode,
+  ResolvedAutoRouter,
   ResolvedBudgets,
   ResolvedContextGuard,
   ResolvedSecretRedaction,
   ResolvedConfig,
+  RoutingStrategy,
   ToolSchemaOptimization,
   TransportId,
   UsageDisplay,
 } from './config.ts'
+import { normalizeAccountSchedule } from './account-schedule.ts'
 
 export interface PublicConfig {
   apiKeyEnv: string
@@ -49,6 +54,8 @@ export interface PublicConfig {
     apiKeyEnv: string
     maxConcurrentPerAccount?: number
     maxRpmPerAccount?: number
+    tier?: AccountTier
+    schedule?: AccountScheduleConfig
   }>
   modelAccountRules: ReadonlyArray<{ pattern: string; account: string }>
   quotaFallbackModel: string
@@ -74,6 +81,9 @@ export interface PublicConfig {
   maxRpmPerAccount: number
   queueTimeoutMs: number
   contextGuard: ResolvedContextGuard
+  routingStrategy: RoutingStrategy
+  latencyPenaltyThresholdMs: number
+  autoRouter: ResolvedAutoRouter
 }
 
 export function publicConfig(config: ResolvedConfig): PublicConfig {
@@ -118,6 +128,8 @@ export function publicConfig(config: ResolvedConfig): PublicConfig {
       ...(typeof account.maxRpmPerAccount === 'number' && Number.isFinite(account.maxRpmPerAccount)
         ? { maxRpmPerAccount: account.maxRpmPerAccount }
         : {}),
+      ...(account.tier === undefined ? {} : { tier: account.tier }),
+      ...(account.schedule === undefined ? {} : { schedule: normalizeAccountSchedule(account.schedule) }),
     })),
     modelAccountRules: config.modelAccountRules.map((rule) => ({
       pattern: rule.pattern,
@@ -159,6 +171,9 @@ export function publicConfig(config: ResolvedConfig): PublicConfig {
     maxRpmPerAccount: config.maxRpmPerAccount,
     queueTimeoutMs: config.queueTimeoutMs,
     contextGuard: { ...config.contextGuard },
+    routingStrategy: config.routingStrategy,
+    latencyPenaltyThresholdMs: config.latencyPenaltyThresholdMs,
+    autoRouter: { ...config.autoRouter },
   }
 }
 

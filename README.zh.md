@@ -103,6 +103,9 @@ graph LR
 - **预算上限**：可选的供应商级与按账户 USD `dailyUsd` / `weeklyUsd` / `sessionUsd` 限制；日/周按 UTC（周一 00:00 UTC）重置，会话按当前 DSH 会话 ID 统计，消费来自持久化请求日志，重启不丢计数。软阈值每个周期/会话只警告一次；硬上限按 `onHardCap` 执行（`block` → `BUDGET_EXCEEDED`、`rotate_account` 或 `fallback_free` 到 `fallbackModelId`）。未知价格模型按 `$0` 计入并标记 `unpricedRequests`；`/state` 与 `/analytics` 提供预算状态（`ok`/`soft`/`hard`、消费、上限、重置时间），修改上限无需重启。
 - **并发与速率整形**：可按账户设置 `maxConcurrentPerAccount` 与 `maxRpmPerAccount`，使用 FIFO 队列和 `queueTimeoutMs`（`QUEUE_TIMEOUT`）；`AbortSignal` 取消立即生效，请求无论成功、失败或取消都在 `finally` 释放槽位。首选账户繁忙且存在空闲账户时（无硬性固定限制）直接路由到空闲账户；`0` 表示完全透明。`/state` 输出每账户 `inFlight`/`queued` 及完整 `/state.shaper` 快照。
 - **Token 估算与 Context Guard**：发送前使用快速本地启发式（`system + tools + messages + images`，拉丁/西里尔/CJK 不同系数，JSON 工具 Schema、代码块与每图固定 1024 token）。`contextGuard.mode` 默认 `warn`（记录带 breakdown 的警告与请求日志字段 `estimatedInputTokens`、`contextWindow`、`contextUtilizationPct`、`contextBreakdown`，绝不阻塞），`off` 关闭，`auto_upgrade_window` 在估算利用率 ≥98% 时于发网前切换到 `largeContextModelId`。
+- **自适应账户路由**：`routingStrategy` 默认 `weighted`（按配置顺序）；`adaptive_latency` 通过每账户最近 20 次请求的内存环形缓冲区、15 分钟窗口计算 EWMA/p50/p95 TTFT、错误率与时间衰减，并按 `baseWeight × latencyFactor × stabilityFactor` 排序。`latencyPenaltyThresholdMs` 默认 5000；新账户保持中性，用户取消与队列超时不扣分，与账户无关的请求/模型错误（如不支持的协议 400）只记日志而不降低健康度，固定账户与模型规则保持优先，粘性/提升账户仅在严重退化时让位。`/state.accounts[]` 提供 `ttftP50Ms`、`ttftP95Ms`、`errorRate`，设置页显示紧凑健康徽章。
+- **账户层级与时间表**：账户可设为 `primary`（默认）或 `backup`；仅当所有 primary 都不可用/失败（冷却、预算、时间表外、禁用或本次请求失败）时才尝试 backup。可选 `schedule`（`enabled`、IANA `timezone`、`days` 0–6、`startTime`/`endTime` `HH:MM` 支持跨午夜、`mode` `allow`/`quiet`）在发送前过滤账户；跳过的账户记录原因 `outside_schedule`，若全部账户都在时间表外则返回 `NO_ACCOUNT_IN_SCHEDULE` 并附带最近活跃窗口。`/state.accounts[]` 提供 `tier` 与 `scheduleActive`；设置页提供角色选择、时间表编辑器与状态徽章。粘性 backup 账户在 primary 恢复后自动回到 primary。
+- **自动路由 `opencode/auto`**：`autoRouter.enabled` 为 true 时，虚拟模型 `opencode/auto` 出现在目录中并按本地确定性规则路由（无额外网络调用）：图片 → `visionModel`（回退 `heavyModel`），大上下文 / 大量工具 / 复杂分析标记 → `heavyModel`，无工具的短提示 → `fastModel`，其余 → `balancedModel`。阈值：`shortPromptMaxChars`（800）、`heavyContextMinChars`（32000）、`heavyToolsMinCount`（10）；提示中的手动覆盖（`@auto:fast`、`[auto=heavy]`、`/auto vision`）优先。请求日志记录虚拟模型名（`requestedModel`/`virtualModel`）、实际服务模型、`autoReason` 与 `autoTier`；token/费用归属实际模型，分析摘要增加 `autoRoutedRequests`、`autoReasons`、`autoRoutes`。选中的模型沿用常规账户 failover 与跨模型回退。关闭时（默认）目录与路由行为不变；关闭时请求 `opencode/auto` 返回 `AUTO_ROUTER_DISABLED`。
 - **侧边栏配额卡片**：**Auto / Always / Off** 模式；`Auto` 在存在 Go 用量时显示，`Off` 停止后台轮询。
 - **多账户额度与健康监控**：每行独立展示 5 小时、每周与每月使用情况，活跃账户驱动侧边栏与配额面板。
 - **每账户预计可用时长**：按各窗口的平均消耗速度估算耗尽时间，并标记在重置前最先耗尽的窗口；API 仅提供当前百分比与重置时间，因此为近似值。
@@ -110,9 +113,9 @@ graph LR
 - **按模型覆盖**：可在设置中为每个模型修改上下文窗口和输出上限；`0` 表示该模型省略输出上限。
 - **配额回退**：在设置中选择免费模型；Go 返回配额错误时，同一请求通过 Console/Zen 重试一次。若回退也失败，返回原始配额错误。
 - **会话粘性账户**：同一会话优先使用上次成功的账户，并通过本地 `sticky.json` 跨重启保留（仅哈希后的 session id 和密钥指纹）；显式模型规则、固定账户和配额回退优先。
-- **路由追踪**：配额面板显示最近的账户/模型决策（`rule`、`sticky`、`rotation`、`quota-fallback`、`model-fallback`），不记录提示词或密钥。
+- **路由追踪**：配额面板显示最近的账户/模型决策（`rule`、`sticky`、`rotation`、`quota-fallback`、`model-fallback`、`outside_schedule`、`auto-router`），不记录提示词或密钥。
 - **按账户请求统计**：请求日志记录 `ok`、`latencyMs`、`ttftMs` 和 `error`；热力图表格显示每个账户的请求数、错误数及平均延迟/TTFT。
-- **本地时间请求热力图**：星期×小时交互式热力图，排除系统心跳与重复记录，可按模型或账户过滤，仅保存 `{at, provider, model, purpose, account, reason, ok, latencyMs, ttftMs, error, attempts, requestedModel, retryReason, session, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, redactedCount, ruleTypes, toolSchemaSavedChars, toolSchemaSavedTokens, estimatedInputTokens, contextWindow, contextUtilizationPct, contextBreakdown}` 元数据（不适用时省略可选字段），不保存任何提示词、回复、密钥或检测到的密钥值。
+- **本地时间请求热力图**：星期×小时交互式热力图，排除系统心跳与重复记录，可按模型或账户过滤，请求日志仅保存 `{at, provider, model, purpose, account, reason, ok, latencyMs, ttftMs, error, attempts, requestedModel, retryReason, session, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, redactedCount, ruleTypes, toolSchemaSavedChars, toolSchemaSavedTokens, estimatedInputTokens, contextWindow, contextUtilizationPct, contextBreakdown, virtualModel, autoReason, autoTier}` 元数据（不适用时省略可选字段），不保存任何提示词、回复、密钥或检测到的密钥值。
 - **稳定的 `x-opencode-session` 标头**：根据 DSH 会话 ID 派生，确保重试与连续对话复用相同的网关路由键。
 - **实时模型目录**：自动从 `/v1/models` 同步，并以 `models.dev` 生成文件作为回退。
 - **代理模式**：实时 `proxyMode`（`system`、`direct` 或 `custom`）控制推理、模型目录和额度检查。`system` 跟随宿主 `HTTP_PROXY`/`HTTPS_PROXY` 环境；`direct` 忽略代理环境强制直连；`custom` 使用 `proxyUrl`（HTTP、HTTPS 或 SOCKS5）并复用 dispatcher。默认行为不变：空的 `proxyUrl` 继承宿主系统代理，`proxyUrl: ""` 并不等于直连；已有非空 `proxyUrl` 的旧配置仍按 `custom` 处理。`proxyUsername` 与凭据服务中的密码可为 HTTP 和 SOCKS5 启用 Basic 认证，密码不会返回浏览器。使用 `system` 时也可将 `opencode.ai` 加入 `NO_PROXY` 来绕过宿主代理。
@@ -174,9 +177,14 @@ dsh plugin --profile web add @goodandready/dsh-opencode-provider@<version>
     # maxRpmPerAccount: 0
     # queueTimeoutMs: 30000
     # contextGuard: { mode: warn, warnThresholdPct: 85, largeContextModelId: "" }
+    # routingStrategy: weighted       # weighted | adaptive_latency
+    # latencyPenaltyThresholdMs: 5000
+    # autoRouter: { enabled: false, fastModel: "", balancedModel: "", heavyModel: "", visionModel: "", shortPromptMaxChars: 800, heavyContextMinChars: 32000, heavyToolsMinCount: 10 }
     accounts:
       - label: Go #2
         apiKeyEnv: OPENCODE_API_KEY_2
+        # tier: backup
+        # schedule: { enabled: true, timezone: Europe/Moscow, days: [1, 2, 3, 4, 5], startTime: "09:00", endTime: "18:00", mode: allow }
     activeAccount: ''            # 固定指定活跃账户名称
 ```
 
@@ -253,6 +261,43 @@ contextGuard:
 
 预算在发送请求前基于持久化请求日志计算；每日按 UTC 00:00 重置，每周按周一 00:00 UTC 重置，会话按当前 DSH 会话 ID 统计。软阈值记录警告并在每个周期/会话发送一次 composer 通知；硬上限返回结构化 `BUDGET_EXCEEDED`（上限、累计消费、重置时间），或轮换账户、切换到 `fallbackModelId`。未知价格请求按 `$0` 计入并标记 `unpricedRequests`。`GET /dsh-opencode/state` 与 `/analytics` 返回 `budgets`，`/state.accounts[]` 返回实时 `inFlight`/`queued`。整形器按账户限制并发与 RPM，使用 FIFO 队列，`AbortSignal` 取消立即移除，超时返回 `QUEUE_TIMEOUT` 并允许常规 failover；单账户覆盖使用 `accounts[].maxConcurrentPerAccount`/`maxRpmPerAccount`。Context Guard 的估算仅为启发式：`warn` 永不阻塞，`auto_upgrade_window` 在估算利用率 ≥98% 时于发网前切换到 `largeContextModelId` 并将估算写入请求日志。
 
+### 自适应路由、账户层级、时间表与 `opencode/auto`
+
+在 **设置 → OpenCode** 或 YAML 中配置：
+
+```yaml
+routingStrategy: adaptive_latency  # weighted（默认）| adaptive_latency
+latencyPenaltyThresholdMs: 5000
+autoRouter:
+  enabled: true
+  fastModel: "fast-model-id"
+  balancedModel: "balanced-model-id"
+  heavyModel: "heavy-model-id"
+  visionModel: "vision-model-id"
+  shortPromptMaxChars: 800
+  heavyContextMinChars: 32000
+  heavyToolsMinCount: 10
+accounts:
+  - label: primary-work
+    apiKeyEnv: OPENCODE_API_KEY_1
+  - label: reserve
+    apiKeyEnv: OPENCODE_API_KEY_2
+    tier: backup
+    schedule:
+      enabled: true
+      timezone: Europe/Moscow
+      days: [1, 2, 3, 4, 5]
+      startTime: "09:00"
+      endTime: "18:00"
+      mode: allow
+```
+
+`adaptive_latency` 为每个账户保留最近 20 次完成请求的环形缓冲区（15 分钟窗口），计算带时间衰减的 EWMA/p50/p95 TTFT 与错误率。有效权重为 `baseWeight × latencyFactor × stabilityFactor`；冷启动账户权重为 1.0，慢速或失败账户随衰减恢复。用户取消与队列超时不计入健康统计。固定账户与模型规则不重排；粘性/提升账户保持优先，除非权重因子 ≤ 0.25 或错误率 ≥ 50%。`/state.accounts[]` 提供 `ttftP50Ms`、`ttftP95Ms`、`errorRate`，账户编辑器中显示健康徽章。
+
+层级与时间表在账户排序前应用。backup 候选排在 primary 之后，仅在所有 primary 候选耗尽/不可用（含同一请求内重试后失败）时尝试。`schedule.days` 使用 0 = 周日 … 6 = 周六，空数组表示每天；跨午夜窗口以起始星期为准；`mode: quiet` 表示安静时段（窗口内禁用）。`/state.accounts[]` 提供 `tier` 和 `scheduleActive`，设置页提供 Primary/Backup 选择、时间表编辑器及状态徽章。
+
+`autoRouter.enabled: true` 时，虚拟模型 `opencode/auto` 加入目录并按确定性规则本地路由：提示覆盖（`@auto:fast`、`[auto=heavy]`、`/auto vision`）、图片 → `visionModel`（回退 `heavyModel`）、大上下文 / 工具过多 / 复杂分析标记 → `heavyModel`、无工具短提示 → `fastModel`、其余 → `balancedModel`。选中的模型沿用账户轮换、冷却与跨模型回退链；token 与费用归属实际服务模型。请求日志记录 `requestedModel`/`virtualModel`、实际模型、`autoReason`、`autoTier`；分析摘要增加 `autoRoutedRequests`、`autoReasons`、`autoRoutes`。关闭（默认）时目录与行为不变。
+
 ## 常用指令
 
 ```bash
@@ -297,9 +342,9 @@ contextGuard:
 
 ## 可视化验证
 
-![OpenCode：预算、整形器、Context Guard 与配额面板](media/visual-verification.png)
+![OpenCode：自适应路由、账户层级、时间表与自动路由](media/visual-verification.png)
 
-0.5.60 候选版本在 DSH Web 测试 profile（浅色主题）中的可视化验证：包含单账户预算的 Budgets 卡片、Concurrency and rate shaper、Token estimator 与 Context Guard 设置，以及配额卡片/配额面板中的预算进度行。
+0.5.61 候选版本在 DSH Web 测试 profile（浅色主题）中的可视化验证：账户策略的 Primary/Active 与 Backup/Outside schedule 状态、Account routing strategy（Adaptive latency / 5000 ms），以及 Auto-router（opencode/auto）层级目标模型与阈值设置。
 
 ## 许可证
 

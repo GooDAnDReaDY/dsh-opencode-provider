@@ -57,6 +57,13 @@ export interface ModelUsageRow {
   decodeMs: number
 }
 
+export interface AutoRouteUsageRow {
+  virtualModel: string
+  model: string
+  reason: string
+  requests: number
+}
+
 export interface AnalyticsSummary {
   sessions: number
   requests: number
@@ -78,6 +85,9 @@ export interface AnalyticsSummary {
   avgLatencyMs: number | null
   errors: number | null
   successRate: number | null
+  autoRoutedRequests?: number
+  autoReasons?: Record<string, number>
+  autoRoutes?: AutoRouteUsageRow[]
 }
 
 export interface DayUsageRow {
@@ -240,6 +250,9 @@ export function aggregateSessions(
     ttftSteps: number
   }>()
   const sessionRows: SessionUsageRow[] = []
+  const autoRoutesMap = new Map<string, AutoRouteUsageRow>()
+  const autoReasons: Record<string, number> = {}
+  let autoRoutedRequests = 0
   let matched = 0
   const total = {
     sessions: 0,
@@ -298,6 +311,20 @@ export function aggregateSessions(
     const records = session.id === undefined ? [] : usageBySession.get(session.id) ?? []
     total.toolSchemaSavedChars += records.reduce((sum, record) => sum + (record.toolSchemaSavedChars ?? 0), 0)
     total.toolSchemaSavedTokens += records.reduce((sum, record) => sum + (record.toolSchemaSavedTokens ?? 0), 0)
+    for (const record of records) {
+      if (record.autoReason === undefined && record.virtualModel === undefined) continue
+      const virtualModel = record.virtualModel ?? record.requestedModel ?? 'unknown'
+      const reason = record.autoReason ?? 'unknown'
+      autoRoutedRequests += 1
+      autoReasons[reason] = (autoReasons[reason] ?? 0) + 1
+      const routeKey = `${virtualModel}|${record.model}|${reason}`
+      const route = autoRoutesMap.get(routeKey)
+      if (route === undefined) {
+        autoRoutesMap.set(routeKey, { virtualModel, model: record.model, reason, requests: 1 })
+      } else {
+        route.requests += 1
+      }
+    }
     if (records.length === 0) {
       const bucket = bucketFor(provider, model)
       bucket.input = input
@@ -518,6 +545,9 @@ export function aggregateSessions(
     avgLatencyMs: total.requests > 0 ? total.llmMs / total.requests : null,
     errors: null,
     successRate: null,
+    autoRoutedRequests,
+    autoReasons,
+    autoRoutes: [...autoRoutesMap.values()],
   }
 
   for (const row of models.values()) {

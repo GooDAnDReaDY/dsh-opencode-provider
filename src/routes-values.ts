@@ -2,15 +2,20 @@ import {
   isSafeMapKey,
   MAX_ACCOUNTS,
   type AccountBudgetConfig,
+  type AccountScheduleConfig,
+  type AccountTier,
+  type AutoRouterConfig,
   type BudgetsConfig,
   type ContextGuardConfig,
   type FallbackTrigger,
+  type ResolvedAutoRouter,
   type ResolvedBudgets,
   type ResolvedContextGuard,
   type ResolvedSecretRedaction,
   type SecretRedactionMode,
   type TransportId,
 } from './config.ts'
+import { isValidScheduleTime, isValidTimeZone, normalizeAccountSchedule } from './account-schedule.ts'
 import {
   MAX_ALLOWLIST_ENTRIES,
   MAX_ALLOWLIST_LENGTH,
@@ -50,11 +55,42 @@ export function cleanFallbackOn(value: unknown): FallbackTrigger[] {
   return out
 }
 
+function cleanAccountSchedule(value: unknown): AccountScheduleConfig | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'object' || Array.isArray(value)) throw new TypeError('account schedule must be an object')
+  const raw = value as Record<string, unknown>
+  if ('enabled' in raw && typeof raw.enabled !== 'boolean') {
+    throw new TypeError('account schedule.enabled must be boolean')
+  }
+  if ('timezone' in raw) {
+    if (typeof raw.timezone !== 'string' || !isValidTimeZone(raw.timezone.trim())) {
+      throw new TypeError('account schedule.timezone must be a valid IANA timezone')
+    }
+  }
+  if ('days' in raw) {
+    if (!Array.isArray(raw.days)
+      || !raw.days.every((day) => typeof day === 'number' && Number.isInteger(day) && day >= 0 && day <= 6)) {
+      throw new TypeError('account schedule.days must be integers between 0 and 6')
+    }
+  }
+  for (const field of ['startTime', 'endTime'] as const) {
+    if (field in raw && !isValidScheduleTime(raw[field])) {
+      throw new TypeError(`account schedule.${field} must be HH:MM`)
+    }
+  }
+  if ('mode' in raw && raw.mode !== 'allow' && raw.mode !== 'quiet') {
+    throw new TypeError('account schedule.mode must be allow or quiet')
+  }
+  return normalizeAccountSchedule(raw)
+}
+
 export function cleanAccounts(value: unknown): Array<{
   label: string
   apiKeyEnv: string
   maxConcurrentPerAccount?: number
   maxRpmPerAccount?: number
+  tier?: AccountTier
+  schedule?: AccountScheduleConfig
 }> {
   if (!Array.isArray(value)) return []
   const out: Array<{
@@ -62,6 +98,8 @@ export function cleanAccounts(value: unknown): Array<{
     apiKeyEnv: string
     maxConcurrentPerAccount?: number
     maxRpmPerAccount?: number
+    tier?: AccountTier
+    schedule?: AccountScheduleConfig
   }> = []
   for (const entry of value) {
     if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue
@@ -72,11 +110,19 @@ export function cleanAccounts(value: unknown): Array<{
     if (out.length >= MAX_ACCOUNTS) break
     const maxConcurrent = optionalNonNegativeInt(record.maxConcurrentPerAccount, 0, 1000)
     const maxRpm = optionalNonNegativeInt(record.maxRpmPerAccount, 0, 100_000)
+    const tier = record.tier === undefined || record.tier === null || record.tier === ''
+      ? undefined
+      : record.tier === 'primary' || record.tier === 'backup'
+        ? record.tier
+        : (() => { throw new TypeError('account tier must be primary or backup') })()
+    const schedule = cleanAccountSchedule(record.schedule)
     out.push({
       label: label === '' ? `account-${out.length + 2}` : label,
       apiKeyEnv,
       ...(maxConcurrent === undefined ? {} : { maxConcurrentPerAccount: maxConcurrent }),
       ...(maxRpm === undefined ? {} : { maxRpmPerAccount: maxRpm }),
+      ...(tier === undefined ? {} : { tier }),
+      ...(schedule === undefined ? {} : { schedule }),
     })
   }
   return out
@@ -164,6 +210,42 @@ export function cleanBudgets(value: unknown, current: ResolvedBudgets): BudgetsC
   }
   if ('accounts' in raw) {
     out.accounts = raw.accounts === null || raw.accounts === undefined ? {} : cleanAccountBudgets(raw.accounts)
+  }
+  return out
+}
+
+export function cleanAutoRouter(value: unknown, current: ResolvedAutoRouter): AutoRouterConfig {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError('autoRouter must be an object')
+  }
+  const raw = value as Record<string, unknown>
+  const out: AutoRouterConfig = { ...current }
+  if ('enabled' in raw) {
+    if (raw.enabled === null || raw.enabled === undefined) delete out.enabled
+    else if (typeof raw.enabled === 'boolean') out.enabled = raw.enabled
+    else throw new TypeError('autoRouter.enabled must be boolean')
+  }
+  for (const field of ['fastModel', 'balancedModel', 'heavyModel', 'visionModel'] as const) {
+    if (!(field in raw)) continue
+    if (raw[field] === null || raw[field] === undefined) out[field] = ''
+    else if (typeof raw[field] === 'string') out[field] = (raw[field] as string).trim()
+    else throw new TypeError(`autoRouter.${field} must be a string`)
+  }
+  for (const [field, max] of [
+    ['shortPromptMaxChars', 10_000_000],
+    ['heavyContextMinChars', 10_000_000],
+    ['heavyToolsMinCount', 1000],
+  ] as const) {
+    if (!(field in raw)) continue
+    if (raw[field] === null || raw[field] === undefined) {
+      delete out[field]
+      continue
+    }
+    if (typeof raw[field] !== 'number' || !Number.isFinite(raw[field])
+      || Math.trunc(raw[field] as number) !== raw[field] || (raw[field] as number) < 1 || (raw[field] as number) > max) {
+      throw new TypeError(`autoRouter.${field} must be an integer between 1 and ${max}`)
+    }
+    out[field] = raw[field] as number
   }
   return out
 }

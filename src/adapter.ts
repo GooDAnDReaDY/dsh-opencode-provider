@@ -4,7 +4,6 @@ import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import {
   LlmAdapter,
   LlmError,
-  resolveRetryPolicy,
   type GenerateOptions,
   type LlmModelInfo,
   type LlmProviderInfo,
@@ -15,15 +14,15 @@ import {
 } from '@deepseek-ai/dsh-llm'
 
 import {
-  describeModel,
-  discoverModelIds,
   effectiveModel,
-  sortForPicker,
 } from './catalog.ts'
 import { matchModelAccount, orderKeysForModel } from './account-rules.ts'
+import { adaptKeysForHealth, filterScheduledKeys, partitionKeysByTier } from './account-selection.ts'
+import { AUTO_MODEL_ID, classifyAutoRequest } from './auto-router.ts'
+import { HealthScoreTracker, isHealthAffectingFailure } from './health-score.ts'
 import type { ResolvedConfig } from './config.ts'
 import type { KeyResolver, ResolvedKey } from './credentials.ts'
-import { classifyResponseError } from './errors.ts'
+import { classifyResponseError, isTransientLlmError } from './errors.ts'
 import { hasImages, resolveImages, type ImageMap } from './images.ts'
 import { buildChatBody, sanitizeMessagesReport } from './messages.ts'
 import { CONSOLE_PROVIDER } from './provider-ids.ts'
@@ -48,13 +47,21 @@ import {
   appendRedactionNotice,
   preparePolicyPlan,
 } from './adapter-policy.ts'
-import { resolveModelInfo } from './adapter-model.ts'
+import {
+  assertAutoRouteConfigured,
+  autoRouteRecordFields,
+  listOpenCodeModels,
+  openCodeProviderInfo,
+  openCodeRetryPolicy,
+  resolveModelInfo,
+} from './adapter-model.ts'
 import { Shaper, shaperLimitsFor, type ShaperAccountSnapshot, type ShaperLease } from './shaper.ts'
 
 const MAX_MIDSTREAM_RETRIES = 5
 
 export type RoutingReason = 'rule' | 'sticky' | 'pinned' | 'promoted' | 'default' | 'rotation'
   | 'quota-fallback' | 'model-fallback' | 'context-guard' | 'budget-fallback'
+  | 'outside_schedule' | 'auto-router'
 
 export interface RoutingTraceEntry {
   readonly at: number
@@ -113,6 +120,7 @@ export class OpenCodeAdapter extends LlmAdapter {
   private readonly budgetWarned = new Set<string>()
   private readonly spendLedger: RequestSpendRecord[] = []
   private readonly shaper = new Shaper()
+  private readonly health = new HealthScoreTracker()
   private warnedTools = false
   private warnedUnpricedBudgets = false
 
@@ -124,47 +132,20 @@ export class OpenCodeAdapter extends LlmAdapter {
   }
 
   override providerInfo(provider: string): LlmProviderInfo {
-    return {
-      id: provider,
-      name: isGoProvider(provider) ? 'OpenCode Go (plugin)' : 'OpenCode (plugin)',
-    }
+    return openCodeProviderInfo(provider)
   }
 
   override providerRetryPolicy(_provider: string): ResolvedRetryPolicy {
-    return resolveRetryPolicy(
-      {
-        mode: 'normal',
-        maxRetries: 5,
-        retryableCodes: ['EMPTY_RESPONSE', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT'],
-        backoff: { initialDelayMs: 500, maxDelayMs: 15_000, jitterRatio: 0.1 },
-      },
-      'llm-opencode: retryPolicy',
-    )
+    return openCodeRetryPolicy()
   }
 
   override async listModels(
     provider: string,
     opts?: { unfiltered?: boolean },
   ): Promise<readonly LlmModelInfo[]> {
-    const config = this.deps.config()
-    if (isGoProvider(provider) ? !config.goEnabled : !config.consoleEnabled) return []
-    let apiKey: string | undefined
-    try {
-      apiKey = (await this.deps.resolveKey(provider)).key
-    } catch {
-      apiKey = undefined
-    }
-    const ids = await discoverModelIds(provider, config, apiKey, this.fetchImpl)
-    return sortForPicker(ids, config, opts?.unfiltered === true, provider).map((id) => {
-      const model = effectiveModel(id, config)
-      return {
-        provider,
-        id,
-        name: model.name === '' ? id : model.name,
-        description: describeModel(model, provider),
-        inputModalities: model.input,
-      }
-    })
+    return listOpenCodeModels(
+      this.deps.config(), provider, this.deps.resolveKey, this.fetchImpl, opts?.unfiltered === true,
+    )
   }
 
   /** Recent routing decisions, newest first; no keys or prompt content. */
@@ -184,6 +165,11 @@ export class OpenCodeAdapter extends LlmAdapter {
 
   shaperSnapshot(accounts?: readonly string[]): readonly ShaperAccountSnapshot[] {
     return this.shaper.snapshot(accounts)
+  }
+
+  accountHealthStats(accounts: readonly string[]): ReturnType<HealthScoreTracker['snapshot']> {
+    const config = this.deps.config()
+    return this.health.snapshot(accounts, Date.now(), config.latencyPenaltyThresholdMs)
   }
 
   override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
@@ -229,14 +215,53 @@ export class OpenCodeAdapter extends LlmAdapter {
     appendRedactionNotice(
       this.redactions, traceSession, redaction.redactedCount, redaction.ruleTypes, config.secretRedaction.notifyUser,
     )
-    const rawKeys = orderKeysForModel(
-      this.deps.resolveKeys !== undefined
-        ? await this.deps.resolveKeys(options.provider)
-        : [await this.deps.resolveKey(options.provider)],
-      requestedModel,
-      config.modelAccountRules,
-    )
-    const rule = matchModelAccount(requestedModel, config.modelAccountRules)
+    const autoDecision = requestedModel === AUTO_MODEL_ID && config.autoRouter.enabled
+      ? classifyAutoRequest(options, config)
+      : undefined
+    if (requestedModel === AUTO_MODEL_ID && !config.autoRouter.enabled) {
+      const error = new LlmError('OpenCode auto router is disabled', 'AUTO_ROUTER_DISABLED')
+      record(options.provider, requestedModel, options.purpose, 'default', 'default', {
+        at: runStartedAt, ok: false, latencyMs: 0, error: error.code,
+        ...redactionFields, ...(traceSession === '' ? {} : { session: traceSession }),
+      })
+      throw error
+    }
+    const autoError = assertAutoRouteConfigured(autoDecision)
+    if (autoError !== undefined) {
+      const model = autoDecision?.model || requestedModel
+      record(options.provider, model, options.purpose, 'default', 'auto-router', {
+        at: runStartedAt, ok: false, latencyMs: 0, error: autoError.code,
+        ...(model === requestedModel ? {} : { requestedModel }),
+        ...autoRouteRecordFields(autoDecision), ...redactionFields,
+        ...(traceSession === '' ? {} : { session: traceSession }),
+      })
+      throw autoError
+    }
+    const routeModel = autoDecision?.model || requestedModel
+    const autoFields = autoRouteRecordFields(autoDecision)
+    const resolvedKeys = this.deps.resolveKeys !== undefined
+      ? await this.deps.resolveKeys(options.provider)
+      : [await this.deps.resolveKey(options.provider)]
+    const scheduled = filterScheduledKeys(resolvedKeys, config, runStartedAt)
+    for (const entry of scheduled.outside) {
+      this.pushTrace({
+        at: Date.now(), provider: options.provider, model: routeModel,
+        ...(routeModel === requestedModel ? {} : { requestedModel }),
+        account: entry.label ?? 'default',
+        ...(traceSession === '' ? {} : { session: traceSession }),
+        reason: 'outside_schedule', fallback, ok: false, error: 'OUTSIDE_SCHEDULE',
+      })
+    }
+    if (scheduled.error !== undefined) {
+      record(options.provider, routeModel, options.purpose, scheduled.outside[0]?.label ?? 'default', 'outside_schedule', {
+        at: runStartedAt, ok: false, latencyMs: 0, error: scheduled.error.code,
+        ...(routeModel === requestedModel ? {} : { requestedModel }),
+        ...autoFields, ...redactionFields, ...(traceSession === '' ? {} : { session: traceSession }),
+      })
+      throw scheduled.error
+    }
+    const rawKeys = orderKeysForModel(scheduled.active, routeModel, config.modelAccountRules)
+    const rule = matchModelAccount(routeModel, config.modelAccountRules)
     let primaryKeys = rawKeys
     let baseReason: RoutingReason = rule === undefined ? 'default' : 'rule'
     if (fallback) {
@@ -333,7 +358,7 @@ export class OpenCodeAdapter extends LlmAdapter {
     }
 
     const plan = await preparePolicyPlan({
-      config, options, bodyOptions, requestedModel, session: traceSession, primaryKeys, fallback, now: runStartedAt,
+      config, options, bodyOptions, requestedModel: routeModel, session: traceSession, primaryKeys, fallback, now: runStartedAt,
       extraRecords: this.spendLedger,
     })
     appendBudgetNotices(this.budgetNotices, this.budgetWarned, plan.budgetPolicy.notices, traceSession, this.deps.warn)
@@ -342,9 +367,10 @@ export class OpenCodeAdapter extends LlmAdapter {
       this.deps.warn?.('llm-opencode: budget spend includes requests with unknown model pricing; counted as $0')
     }
     if (plan.error !== undefined) {
-      record(options.provider, requestedModel, options.purpose, primaryKeys[0]?.label ?? 'default', baseReason, {
+      record(options.provider, routeModel, options.purpose, primaryKeys[0]?.label ?? 'default', baseReason, {
         at: runStartedAt, ok: false, latencyMs: 0, error: plan.error.code,
-        ...redactionFields,
+        ...(routeModel === requestedModel ? {} : { requestedModel }),
+        ...autoFields, ...redactionFields,
         ...(traceSession === '' ? {} : { session: traceSession }),
       })
       throw plan.error
@@ -352,11 +378,12 @@ export class OpenCodeAdapter extends LlmAdapter {
     if (plan.contextWarning !== undefined) this.deps.warn?.(plan.contextWarning)
     let sequence = plan.sequence
     const overrideReason: RoutingReason | undefined = plan.overrideReason
+      ?? (autoDecision === undefined ? undefined : 'auto-router')
     const budgetPolicy = plan.budgetPolicy
     const contextFields = plan.contextFields
     let lastError: LlmError | undefined
     let lastAccount = primaryKeys[0]?.label ?? 'default'
-    let lastModel = requestedModel
+    let lastModel = routeModel
     let loggedAny = false
     let midStreamRetries = 0
     let attemptCount = 0
@@ -379,16 +406,23 @@ export class OpenCodeAdapter extends LlmAdapter {
             ? buildResponsesBody(modelOptions, model, config, images)
             : buildGoogleBody(modelOptions, model, config, images)
 
-      const baseKeys = seqIndex === 0 ? primaryKeys : rawKeys
-      const keys = orderKeysForModel(baseKeys, targetModel, config.modelAccountRules)
       let reason: RoutingReason = seqIndex === 0 ? (overrideReason ?? baseReason) : 'model-fallback'
       if (fallback) reason = 'quota-fallback'
-      const eligible = fallback
-        ? keys
-        : keys.filter((entry) => !this.coolingDown(entry.key) && !this.modelCoolingDown(entry.key, targetModel))
+      const baseKeys = seqIndex === 0 ? primaryKeys : rawKeys
+      const keys = adaptKeysForHealth(
+        orderKeysForModel(baseKeys, targetModel, config.modelAccountRules),
+        config, this.health, seqIndex === 0 ? baseReason : 'model-fallback', Date.now(),
+      )
       const canCascade = seqIndex < sequence.length - 1
-      if (!fallback && eligible.length === 0 && canCascade) {
-        lastAccount = keys[0]?.label ?? 'default'
+      const budgetBlocked = (entry: ResolvedKey): boolean => budgetPolicy.blockedAccounts.has(entry.label ?? 'default')
+      const isAvailable = (entry: ResolvedKey): boolean =>
+        fallback || (!this.coolingDown(entry.key) && !this.modelCoolingDown(entry.key, targetModel))
+      const tiered = baseReason === 'pinned' ? { primary: keys, backup: [] } : partitionKeysByTier(keys, config)
+      const primaryAvailable = tiered.primary.filter((entry) => !budgetBlocked(entry) && isAvailable(entry))
+      const backupAvailable = tiered.backup.filter((entry) => !budgetBlocked(entry) && isAvailable(entry))
+      const hasAvailable = primaryAvailable.length > 0 || backupAvailable.length > 0
+      if (!fallback && !hasAvailable && canCascade) {
+        lastAccount = (tiered.primary[0] ?? tiered.backup[0] ?? keys[0])?.label ?? 'default'
         lastError = new LlmError('all accounts are cooling down for this model', 'RATE_LIMIT')
         this.pushTrace({
           at: Date.now(), provider: options.provider, model: targetModel,
@@ -398,23 +432,22 @@ export class OpenCodeAdapter extends LlmAdapter {
         })
         continue seqLoop
       }
-      const ordered = eligible.length > 0 ? eligible : keys
-      let candidates = (config.autoSwitch || fallback) ? ordered : ordered.slice(0, 1)
-      if (budgetPolicy.blockedAccounts.size > 0) {
-        candidates = candidates.filter((entry) => !budgetPolicy.blockedAccounts.has(entry.label ?? 'default'))
-        if (candidates.length === 0) {
-          lastError = budgetPolicy.error ?? new LlmError('all accounts reached their budget limit', 'BUDGET_EXCEEDED')
-          continue seqLoop
-        }
+      const forced = !fallback && !hasAvailable
+      const primaryFree = tiered.primary.filter((entry) => !budgetBlocked(entry))
+      const backupFree = tiered.backup.filter((entry) => !budgetBlocked(entry))
+      const poolPrimary = hasAvailable ? primaryAvailable : primaryFree
+      const poolBackup = hasAvailable ? backupAvailable : backupFree
+      if (poolPrimary.length === 0 && poolBackup.length === 0) {
+        lastError = budgetPolicy.error ?? new LlmError('all accounts reached their budget limit', 'BUDGET_EXCEEDED')
+        continue seqLoop
       }
-      if (baseReason !== 'pinned' && candidates.length > 1) {
-        candidates = this.shaper.prioritize(
-          candidates,
-          (entry) => entry.label ?? 'default',
-          (label) => shaperLimitsFor(config, label),
-        )
-      }
-      const forced = !fallback && eligible.length === 0
+      const prioritize = (group: ResolvedKey[]): ResolvedKey[] =>
+        baseReason !== 'pinned' && group.length > 1
+          ? this.shaper.prioritize(group, (entry) => entry.label ?? 'default', (label) => shaperLimitsFor(config, label))
+          : group
+      let candidates = (config.autoSwitch || fallback)
+        ? [...prioritize(poolPrimary), ...prioritize(poolBackup)]
+        : (poolPrimary.length > 0 ? poolPrimary : poolBackup).slice(0, 1)
       let modelFailure: LlmError | undefined
 
       const attempted = new Set<string>()
@@ -440,6 +473,7 @@ export class OpenCodeAdapter extends LlmAdapter {
         let responseFailure = false
         let firstChunkAt: number | undefined
         let logged = false
+        let attemptAborted = options.signal?.aborted === true
         let gate: FirstOutputGate | undefined
         let firstTokenTimedOut = false
         let firstTokenTimer: NodeJS.Timeout | undefined
@@ -468,6 +502,14 @@ export class OpenCodeAdapter extends LlmAdapter {
           if (logged) return
           logged = true
           loggedAny = true
+          if (!attemptAborted && errorCode !== 'QUEUE_TIMEOUT'
+            && (ok || (errorCode !== undefined && isHealthAffectingFailure(errorCode)))) {
+            this.health.record(entry.label ?? 'default', {
+              ok,
+              at: Date.now(),
+              ...(firstChunkAt === undefined ? {} : { ttftMs: Math.max(0, firstChunkAt - attemptStartedAt) }),
+            })
+          }
           record(options.provider, targetModel, options.purpose, entry.label ?? 'default', attemptReason, {
             at: attemptStartedAt,
             ok,
@@ -476,6 +518,7 @@ export class OpenCodeAdapter extends LlmAdapter {
             ...(errorCode === undefined ? {} : { error: errorCode }),
             attempts: attemptCount,
             ...(targetModel === requestedModel ? {} : { requestedModel }),
+            ...autoFields,
             ...(retryReason === undefined ? {} : { retryReason }),
             ...(traceSession === '' ? {} : { session: traceSession }),
             ...redactionFields,
@@ -557,8 +600,16 @@ export class OpenCodeAdapter extends LlmAdapter {
             throw new LlmError('OpenCode completed the request without content', 'EMPTY_RESPONSE')
           }
           logAttempt(true)
-          this.rememberSticky(sessionId, modelOptions, entry)
-          this.rememberGood(options.provider, entry)
+          if (config.stickySession) {
+            this.sticky.set(sessionId, {
+              fingerprint: this.keyId(entry.key),
+              label: entry.label ?? 'default',
+              provider: options.provider,
+              model: modelOptions.model,
+              at: Date.now(),
+            })
+          }
+          this.sticky.setLastGood(options.provider, this.keyId(entry.key))
           this.pushTrace({
             at: Date.now(),
             provider: options.provider,
@@ -582,6 +633,11 @@ export class OpenCodeAdapter extends LlmAdapter {
                 'TRANSPORT',
                 { cause: error },
               )
+          if (options.signal?.aborted === true
+            || (error instanceof Error && error.name === 'AbortError')
+            || (classified.cause instanceof Error && classified.cause.name === 'AbortError')) {
+            attemptAborted = true
+          }
           const usefulEmitted = gate?.hasEmitted === true
           if (classified.code === 'QUEUE_TIMEOUT') {
             if (usePool) {
@@ -603,7 +659,7 @@ export class OpenCodeAdapter extends LlmAdapter {
           }
           lastError = classified
           modelFailure = classified
-          const transient = this.isTransient(classified)
+          const transient = isTransientLlmError(classified)
           const streamPhase = !responseFailure && gate !== undefined
           if (streamPhase) {
             if (!config.midStreamRetryEnabled || !transient || midStreamRetries >= MAX_MIDSTREAM_RETRIES) {
@@ -652,6 +708,7 @@ export class OpenCodeAdapter extends LlmAdapter {
       record(options.provider, lastModel, options.purpose, lastAccount, baseReason, {
         at: runStartedAt, ok: false, latencyMs: 0, error: finalError.code,
         ...(lastModel === requestedModel ? {} : { requestedModel }),
+        ...autoFields,
         ...redactionFields,
         ...toolSavings,
         ...contextFields,
@@ -684,26 +741,6 @@ export class OpenCodeAdapter extends LlmAdapter {
       }
     }
     throw finalError
-  }
-
-  private rememberSticky(
-    sessionId: string,
-    options: GenerateOptions,
-    entry: ResolvedKey,
-  ): void {
-    if (!this.deps.config().stickySession) return
-    this.sticky.set(sessionId, {
-      fingerprint: this.keyId(entry.key),
-      label: entry.label ?? 'default',
-      provider: options.provider,
-      model: options.model,
-      at: Date.now(),
-    })
-  }
-
-  /** Promote the account that actually served the request on the next call. */
-  private rememberGood(provider: string, entry: ResolvedKey): void {
-    this.sticky.setLastGood(provider, this.keyId(entry.key))
   }
 
   /** Await pending sticky persistence writes (tests and shutdown). */
@@ -751,15 +788,5 @@ export class OpenCodeAdapter extends LlmAdapter {
     code?: string,
   ): void {
     this.cooldowns.markRejection(this.keyId(key), model, status, headers, code)
-  }
-
-  private isTransient(error: LlmError): boolean {
-    return error.code === 'RATE_LIMIT'
-      || error.code === 'QUOTA'
-      || error.code === 'SERVER'
-      || error.code === 'TIMEOUT'
-      || error.code === 'TRANSPORT'
-      || error.code === 'EMPTY_RESPONSE'
-      || error.code === 'QUEUE_TIMEOUT'
   }
 }

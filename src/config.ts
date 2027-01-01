@@ -7,6 +7,25 @@ import {
   MAX_CUSTOM_PATTERN_LENGTH,
   MAX_CUSTOM_PATTERNS,
 } from './secret-redactor.ts'
+import {
+  DEFAULT_AUTO_HEAVY_CONTEXT_CHARS,
+  DEFAULT_AUTO_HEAVY_TOOLS,
+  DEFAULT_AUTO_SHORT_PROMPT_CHARS,
+  DEFAULT_LATENCY_PENALTY_THRESHOLD_MS,
+  accountTierOf,
+  autoRouterOf,
+  budgetsOf,
+  contextGuardOf,
+  routingStrategyOf,
+  scheduleModeOf,
+} from './config-policy.ts'
+
+export {
+  DEFAULT_AUTO_HEAVY_CONTEXT_CHARS,
+  DEFAULT_AUTO_HEAVY_TOOLS,
+  DEFAULT_AUTO_SHORT_PROMPT_CHARS,
+  DEFAULT_LATENCY_PENALTY_THRESHOLD_MS,
+} from './config-policy.ts'
 
 export type { ProxyMode } from './proxy.ts'
 
@@ -17,7 +36,7 @@ export const DEFAULT_GO_API_BASE = 'https://opencode.ai/inference/go'
 export const DEFAULT_GO_ZEN_BASE = 'https://opencode.ai/zen/go/v1'
 export const DEFAULT_USAGE_URL = 'https://opencode.ai/zen/go/v1/usage'
 export const DEFAULT_AUTH_ENTRY = 'opencode-go'
-export const DEFAULT_USER_AGENT = 'dsh-opencode-provider/0.5.60'
+export const DEFAULT_USER_AGENT = 'dsh-opencode-provider/0.5.61'
 export const DEFAULT_MAX_TOOLS = 128
 export const DEFAULT_CONTEXT_WINDOW = 262_144
 export const DEFAULT_MAX_TOKENS = 32_768
@@ -45,7 +64,50 @@ export type PromptCachingMode = 'auto' | 'off'
 export type ToolSchemaOptimization = 'off' | 'safe' | 'aggressive'
 export type BudgetHardCapAction = 'block' | 'fallback_free' | 'rotate_account'
 export type ContextGuardMode = 'off' | 'warn' | 'auto_upgrade_window'
+export type RoutingStrategy = 'weighted' | 'adaptive_latency'
+export type AccountTier = 'primary' | 'backup'
+export type ScheduleMode = 'allow' | 'quiet'
 export const DEFAULT_FALLBACK_ON: readonly FallbackTrigger[] = ['rate_limit', 'quota', 'server_error']
+
+export interface AccountScheduleConfig {
+  enabled?: boolean
+  timezone?: string
+  days?: number[]
+  startTime?: string
+  endTime?: string
+  mode?: ScheduleMode
+}
+
+export interface ResolvedAccountSchedule {
+  enabled: boolean
+  timezone: string
+  days: number[]
+  startTime: string
+  endTime: string
+  mode: ScheduleMode
+}
+
+export interface AutoRouterConfig {
+  enabled?: boolean
+  fastModel?: string
+  balancedModel?: string
+  heavyModel?: string
+  visionModel?: string
+  shortPromptMaxChars?: number
+  heavyContextMinChars?: number
+  heavyToolsMinCount?: number
+}
+
+export interface ResolvedAutoRouter {
+  enabled: boolean
+  fastModel: string
+  balancedModel: string
+  heavyModel: string
+  visionModel: string
+  shortPromptMaxChars: number
+  heavyContextMinChars: number
+  heavyToolsMinCount: number
+}
 
 export interface AccountBudgetConfig {
   dailyUsd?: number
@@ -104,6 +166,8 @@ export interface AccountConfig {
   apiKey?: string
   maxConcurrentPerAccount?: number
   maxRpmPerAccount?: number
+  tier?: AccountTier
+  schedule?: AccountScheduleConfig
 }
 
 export interface ModelAccountRule {
@@ -232,6 +296,12 @@ export interface Config {
   queueTimeoutMs?: number
   /** Pre-flight context utilization warning and optional larger-window upgrade. */
   contextGuard?: ContextGuardConfig
+  /** Account ordering strategy; weighted preserves existing behavior. */
+  routingStrategy?: RoutingStrategy
+  /** TTFT penalty threshold in ms for adaptive_latency routing. */
+  latencyPenaltyThresholdMs?: number
+  /** Virtual opencode/auto model task-aware router settings. */
+  autoRouter?: AutoRouterConfig
 }
 
 function markVolatile<T>(schema: T): T {
@@ -280,6 +350,15 @@ export const Config: z<Config> = z.object({
     apiKey: z.string().role('secret'),
     maxConcurrentPerAccount: z.number().min(0).max(1000).step(1),
     maxRpmPerAccount: z.number().min(0).max(100_000).step(1),
+    tier: z.union(['primary', 'backup']),
+    schedule: z.object({
+      enabled: z.boolean().default(false),
+      timezone: z.string().default(''),
+      days: z.array(z.number().min(0).max(6).step(1)).default([]),
+      startTime: z.string().default('00:00'),
+      endTime: z.string().default('23:59'),
+      mode: z.union(['allow', 'quiet']).default('allow'),
+    }),
   })).max(MAX_ACCOUNTS).default([])),
   modelAccountRules: markVolatile(z.array(z.object({
     pattern: z.string(),
@@ -338,6 +417,29 @@ export const Config: z<Config> = z.object({
     mode: 'warn',
     warnThresholdPct: DEFAULT_CONTEXT_GUARD_WARN_PCT,
     largeContextModelId: '',
+  })),
+  routingStrategy: markVolatile(z.union(['weighted', 'adaptive_latency']).default('weighted')),
+  latencyPenaltyThresholdMs: markVolatile(
+    z.number().min(0).max(600_000).step(1).default(DEFAULT_LATENCY_PENALTY_THRESHOLD_MS),
+  ),
+  autoRouter: markVolatile(z.object({
+    enabled: z.boolean().default(false),
+    fastModel: z.string().default(''),
+    balancedModel: z.string().default(''),
+    heavyModel: z.string().default(''),
+    visionModel: z.string().default(''),
+    shortPromptMaxChars: z.number().min(1).max(10_000_000).step(1).default(DEFAULT_AUTO_SHORT_PROMPT_CHARS),
+    heavyContextMinChars: z.number().min(1).max(10_000_000).step(1).default(DEFAULT_AUTO_HEAVY_CONTEXT_CHARS),
+    heavyToolsMinCount: z.number().min(1).max(1000).step(1).default(DEFAULT_AUTO_HEAVY_TOOLS),
+  }).default({
+    enabled: false,
+    fastModel: '',
+    balancedModel: '',
+    heavyModel: '',
+    visionModel: '',
+    shortPromptMaxChars: DEFAULT_AUTO_SHORT_PROMPT_CHARS,
+    heavyContextMinChars: DEFAULT_AUTO_HEAVY_CONTEXT_CHARS,
+    heavyToolsMinCount: DEFAULT_AUTO_HEAVY_TOOLS,
   })),
 })
 
@@ -400,6 +502,9 @@ export interface ResolvedConfig {
   maxRpmPerAccount: number
   queueTimeoutMs: number
   contextGuard: ResolvedContextGuard
+  routingStrategy: RoutingStrategy
+  latencyPenaltyThresholdMs: number
+  autoRouter: ResolvedAutoRouter
 }
 
 /** Read each volatile field through its live reference, if the loader installed one. */
@@ -529,76 +634,6 @@ function boundedInt(value: unknown, fallback: number, min: number, max: number):
     : fallback
 }
 
-function optionalUsd(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0
-    ? Math.round(value * 1_000_000) / 1_000_000
-    : undefined
-}
-
-function accountBudgetsOf(value: unknown): Record<string, AccountBudgetConfig> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
-  const out: Record<string, AccountBudgetConfig> = {}
-  for (const [key, entry] of Object.entries(value)) {
-    const account = key.trim()
-    if (!isSafeMapKey(account) || account === '' || typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
-      continue
-    }
-    const raw = entry as Record<string, unknown>
-    const dailyUsd = optionalUsd(raw.dailyUsd)
-    const weeklyUsd = optionalUsd(raw.weeklyUsd)
-    if (dailyUsd === undefined && weeklyUsd === undefined) continue
-    out[account] = {
-      ...(dailyUsd === undefined ? {} : { dailyUsd }),
-      ...(weeklyUsd === undefined ? {} : { weeklyUsd }),
-    }
-  }
-  return out
-}
-
-function budgetsOf(value: unknown): ResolvedBudgets {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return {
-      softThresholdPct: DEFAULT_BUDGET_SOFT_THRESHOLD_PCT,
-      onHardCap: 'block',
-      fallbackModelId: '',
-      accounts: {},
-    }
-  }
-  const raw = value as Record<string, unknown>
-  const dailyUsd = optionalUsd(raw.dailyUsd)
-  const weeklyUsd = optionalUsd(raw.weeklyUsd)
-  const sessionUsd = optionalUsd(raw.sessionUsd)
-  const onHardCap = raw.onHardCap === 'fallback_free' || raw.onHardCap === 'rotate_account'
-    ? raw.onHardCap
-    : 'block'
-  return {
-    ...(dailyUsd === undefined ? {} : { dailyUsd }),
-    ...(weeklyUsd === undefined ? {} : { weeklyUsd }),
-    ...(sessionUsd === undefined ? {} : { sessionUsd }),
-    softThresholdPct: boundedInt(raw.softThresholdPct, DEFAULT_BUDGET_SOFT_THRESHOLD_PCT, 0, 100),
-    onHardCap,
-    fallbackModelId: typeof raw.fallbackModelId === 'string' ? raw.fallbackModelId.trim() : '',
-    accounts: accountBudgetsOf(raw.accounts),
-  }
-}
-
-function contextGuardOf(value: unknown): ResolvedContextGuard {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return {
-      mode: 'warn',
-      warnThresholdPct: DEFAULT_CONTEXT_GUARD_WARN_PCT,
-      largeContextModelId: '',
-    }
-  }
-  const raw = value as Record<string, unknown>
-  const mode = raw.mode === 'off' || raw.mode === 'auto_upgrade_window' ? raw.mode : 'warn'
-  return {
-    mode,
-    warnThresholdPct: boundedInt(raw.warnThresholdPct, DEFAULT_CONTEXT_GUARD_WARN_PCT, 0, 100),
-    largeContextModelId: typeof raw.largeContextModelId === 'string' ? raw.largeContextModelId.trim() : '',
-  }
-}
-
 function transportRecord(value: unknown): Record<string, TransportId> {
   const raw = stringRecord(value)
   const out: Record<string, TransportId> = {}
@@ -678,7 +713,24 @@ export function resolveConfig(config: Config): ResolvedConfig {
       ? { maxOutputTokens: config.maxOutputTokens }
       : {}),
     maxOutputTokensOverrides: nonNegativeNumberRecord(config.maxOutputTokensOverrides),
-    accounts: Array.isArray(config.accounts) ? config.accounts : [],
+    accounts: Array.isArray(config.accounts)
+      ? config.accounts.map((account) => ({
+          ...account,
+          ...(account.tier === undefined ? {} : { tier: accountTierOf(account.tier) }),
+          ...(account.schedule === undefined
+            ? {}
+            : {
+                schedule: {
+                  ...(account.schedule.enabled === undefined ? {} : { enabled: account.schedule.enabled === true }),
+                  ...(account.schedule.timezone === undefined ? {} : { timezone: account.schedule.timezone.trim() }),
+                  ...(account.schedule.days === undefined ? {} : { days: [...account.schedule.days] }),
+                  ...(account.schedule.startTime === undefined ? {} : { startTime: account.schedule.startTime }),
+                  ...(account.schedule.endTime === undefined ? {} : { endTime: account.schedule.endTime }),
+                  ...(account.schedule.mode === undefined ? {} : { mode: scheduleModeOf(account.schedule.mode) }),
+                },
+              }),
+        }))
+      : [],
     modelAccountRules: modelAccountRuleList(config.modelAccountRules),
     quotaFallbackModel: typeof config.quotaFallbackModel === 'string' ? config.quotaFallbackModel.trim() : '',
     autoSwitch: config.autoSwitch !== false,
@@ -714,10 +766,18 @@ export function resolveConfig(config: Config): ResolvedConfig {
       40,
       2000,
     ),
-    budgets: budgetsOf(config.budgets),
+    budgets: budgetsOf(config.budgets, DEFAULT_BUDGET_SOFT_THRESHOLD_PCT),
     maxConcurrentPerAccount: boundedInt(config.maxConcurrentPerAccount, 0, 0, 1000),
     maxRpmPerAccount: boundedInt(config.maxRpmPerAccount, 0, 0, 100_000),
     queueTimeoutMs: boundedInt(config.queueTimeoutMs, DEFAULT_QUEUE_TIMEOUT_MS, 0, 2_147_483_647),
-    contextGuard: contextGuardOf(config.contextGuard),
+    contextGuard: contextGuardOf(config.contextGuard, DEFAULT_CONTEXT_GUARD_WARN_PCT),
+    routingStrategy: routingStrategyOf(config.routingStrategy),
+    latencyPenaltyThresholdMs: boundedInt(
+      config.latencyPenaltyThresholdMs,
+      DEFAULT_LATENCY_PENALTY_THRESHOLD_MS,
+      0,
+      600_000,
+    ),
+    autoRouter: autoRouterOf(config.autoRouter),
   }
 }

@@ -13,6 +13,8 @@ import { effectiveModel, modelVisible, clearCatalogCache, catalogStatus, catalog
 import { readModelAnalytics } from './analytics.ts'
 import { buildBudgetStatus, hasBudgets } from './budgets.ts'
 import { NS } from './config.ts'
+import type { AccountTier } from './config.ts'
+import { accountPolicyState } from './account-selection.ts'
 import { addManagedCredentialRef, readManagedCredentialRefs, removeManagedCredentialRef } from './managed-credentials.ts'
 import { CONSOLE_PROVIDER, GO_PROVIDER } from './provider-ids.ts'
 import { publicConfig } from './routes-public.ts'
@@ -91,15 +93,24 @@ async function buildState(ctx: Context, deps: RouteDeps): Promise<Record<string,
   }
 
   const managedRefs = await readManagedCredentialRefs(deps.managedPath)
+  const now = Date.now()
+  const slotPolicy = (label: string): { tier: AccountTier; scheduleActive: boolean } => {
+    const policy = accountPolicyState(config, label, now)
+    return { tier: policy.tier, scheduleActive: policy.scheduleActive }
+  }
   const slots = [
-    { label: 'default', ref: config.apiKeyEnv, default: true },
-    ...config.accounts.map((account, index) => ({
-      label: typeof account.label === 'string' && account.label.trim() !== ''
+    { label: 'default', ref: config.apiKeyEnv, default: true, ...slotPolicy('default') },
+    ...config.accounts.map((account, index) => {
+      const label = typeof account.label === 'string' && account.label.trim() !== ''
         ? account.label.trim()
-        : `account-${index + 2}`,
-      ref: typeof account.apiKeyEnv === 'string' ? account.apiKeyEnv.trim() : '',
-      default: false,
-    })),
+        : `account-${index + 2}`
+      return {
+        label,
+        ref: typeof account.apiKeyEnv === 'string' ? account.apiKeyEnv.trim() : '',
+        default: false,
+        ...slotPolicy(label),
+      }
+    }),
   ]
   let activeLabel = ''
   for (const entry of resolved) {
@@ -113,6 +124,10 @@ async function buildState(ctx: Context, deps: RouteDeps): Promise<Record<string,
     ? deps.adapter.shaperSnapshot(slots.map((slot) => slot.label))
     : []
   const shaperByLabel = new Map(shaperRows.map((row) => [row.account, row]))
+  const healthRows = typeof deps.adapter.accountHealthStats === 'function'
+    ? deps.adapter.accountHealthStats(slots.map((slot) => slot.label))
+    : []
+  const healthByLabel = new Map(healthRows.map((row) => [row.account, row]))
   const accounts: Array<{
     label: string
     ref: string
@@ -127,6 +142,11 @@ async function buildState(ctx: Context, deps: RouteDeps): Promise<Record<string,
     managed: boolean
     inFlight: number
     queued: number
+    tier: AccountTier
+    scheduleActive: boolean
+    ttftP50Ms: number | null
+    ttftP95Ms: number | null
+    errorRate: number
   }> = []
   for (const slot of slots) {
     let configured = false
@@ -165,6 +185,11 @@ async function buildState(ctx: Context, deps: RouteDeps): Promise<Record<string,
       managed: slot.ref !== '' && managedRefs.has(slot.ref),
       inFlight: shaperByLabel.get(slot.label)?.inFlight ?? 0,
       queued: shaperByLabel.get(slot.label)?.queued ?? 0,
+      tier: slot.tier,
+      scheduleActive: slot.scheduleActive,
+      ttftP50Ms: healthByLabel.get(slot.label)?.ttftP50Ms ?? null,
+      ttftP95Ms: healthByLabel.get(slot.label)?.ttftP95Ms ?? null,
+      errorRate: healthByLabel.get(slot.label)?.errorRate ?? 0,
     })
   }
 

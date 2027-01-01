@@ -6,6 +6,9 @@ import test from 'node:test'
 import { HOST_ROUTE_PATHS } from '../src/routes-public.ts'
 
 const spec = readFileSync(fileURLToPath(new URL('../docs/openapi.yaml', import.meta.url)), 'utf8')
+const pkg = JSON.parse(
+  readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8'),
+) as { version: string }
 
 test('OpenAPI documents every host route and the updater', () => {
   const paths = [...spec.matchAll(/^  (\/dsh-opencode\/[^:]+):$/gm)].map((match) => match[1])
@@ -21,5 +24,5 @@ test('OpenAPI security schemes match the admin token headers', () => {
   assert.doesNotMatch(spec, /name: token/)
   assert.doesNotMatch(spec, /ready:/)
   assert.match(spec, /failedAt:/)
-  assert.match(spec, /version: 0\.5\.55/)
+  assert.ok(spec.includes(`version: ${pkg.version}`), 'OpenAPI info.version matches package.json')
 })

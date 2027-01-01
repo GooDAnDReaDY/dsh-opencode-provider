@@ -10,13 +10,27 @@ import type {
   SecretRedactionMode,
   ToolSchemaOptimization,
   UsageDisplay,
+  AccountTier,
+  AccountScheduleConfig,
+  ResolvedAutoRouter,
+  RoutingStrategy,
 } from '../config.ts'
 import { CONSOLE_PROVIDER, GO_PROVIDER } from '../provider-ids.ts'
 import type { SubscriptionLimits } from '../subscription-limits.ts'
 import { getAdminToken } from './admin-token.ts'
 
 export type TransportId = 'openai-chat' | 'openai-responses' | 'anthropic' | 'google'
-export type { BudgetHardCapAction, ContextGuardMode, ProxyMode, PromptCachingMode, SecretRedactionMode, ToolSchemaOptimization } from '../config.ts'
+export type {
+  BudgetHardCapAction,
+  ContextGuardMode,
+  ProxyMode,
+  PromptCachingMode,
+  SecretRedactionMode,
+  ToolSchemaOptimization,
+  AccountTier,
+  AccountScheduleConfig,
+  RoutingStrategy,
+} from '../config.ts'
 
 export interface PublicConfig {
   apiKeyEnv: string
@@ -55,6 +69,8 @@ export interface PublicConfig {
     apiKeyEnv: string
     maxConcurrentPerAccount?: number
     maxRpmPerAccount?: number
+    tier?: AccountTier
+    schedule?: AccountScheduleConfig
   }>
   modelAccountRules: ReadonlyArray<{ pattern: string; account: string }>
   quotaFallbackModel: string
@@ -80,6 +96,9 @@ export interface PublicConfig {
   maxRpmPerAccount: number
   queueTimeoutMs: number
   contextGuard: ResolvedContextGuard
+  routingStrategy?: RoutingStrategy
+  latencyPenaltyThresholdMs?: number
+  autoRouter?: ResolvedAutoRouter
 }
 
 export type BudgetPeriod = 'daily' | 'weekly' | 'session'
@@ -144,7 +163,7 @@ export interface RoutingTraceRow {
   account: string
   session?: string
   reason: 'rule' | 'sticky' | 'pinned' | 'promoted' | 'default' | 'rotation' | 'quota-fallback'
-    | 'model-fallback' | 'context-guard' | 'budget-fallback'
+    | 'model-fallback' | 'context-guard' | 'budget-fallback' | 'outside_schedule' | 'auto-router'
   fallback: boolean
   ok: boolean
   error?: string
@@ -205,6 +224,11 @@ export interface AccountRow {
   managed: boolean
   inFlight?: number
   queued?: number
+  tier?: AccountTier
+  scheduleActive?: boolean
+  ttftP50Ms?: number | null
+  ttftP95Ms?: number | null
+  errorRate?: number
 }
 
 export interface HostState {
@@ -400,6 +424,9 @@ export interface AnalyticsSummary {
   avgLatencyMs: number | null
   errors: number | null
   successRate: number | null
+  autoRoutedRequests?: number
+  autoReasons?: Record<string, number>
+  autoRoutes?: Array<{ virtualModel: string; model: string; reason: string; requests: number }>
 }
 
 export interface DayUsageRow {

@@ -10,6 +10,24 @@ import { describeLimitsShort, limitsFor } from './subscription-limits.ts'
 import { parseGatewayPricing, type Pricing } from './pricing.ts'
 
 const CATALOG_TIMEOUT_MS = 15_000
+export const AUTO_MODEL_ID = 'opencode/auto'
+export const AUTO_MODEL_NAME = 'OpenCode Auto'
+
+export function autoTargetContextWindow(config: ResolvedConfig): number {
+  const targets = [
+    config.autoRouter.fastModel,
+    config.autoRouter.balancedModel,
+    config.autoRouter.heavyModel,
+    config.autoRouter.visionModel,
+  ].filter((model) => model !== '' && model !== AUTO_MODEL_ID)
+    .map((model) => effectiveModel(model, config).contextWindow)
+  return targets.length === 0 ? config.contextWindow ?? DEFAULT_CONTEXT_WINDOW : Math.max(...targets)
+}
+
+export function withAutoModelId(ids: readonly string[], config: ResolvedConfig): readonly string[] {
+  if (!config.autoRouter.enabled || ids.includes(AUTO_MODEL_ID)) return ids
+  return [AUTO_MODEL_ID, ...ids]
+}
 
 const catalogCache = new Map<string, {
   at: number
@@ -42,6 +60,18 @@ export function baseMeta(id: string): OpenCodeModelMeta {
 }
 
 export function effectiveModel(id: string, config: ResolvedConfig): EffectiveModel {
+  if (id === AUTO_MODEL_ID) {
+    const meta: OpenCodeModelMeta = {
+      ...FALLBACK_META,
+      id,
+      name: AUTO_MODEL_NAME,
+      input: ['text', 'image'],
+    }
+    const contextWindow = config.contextWindowOverrides[id]
+      ?? config.contextWindow
+      ?? autoTargetContextWindow(config)
+    return { ...meta, transport: effectiveTransport('opencode', meta, config), contextWindow }
+  }
   const meta = baseMeta(id)
   const transport = effectiveTransport('opencode', meta, config)
   const contextWindow = config.contextWindowOverrides[id] ?? config.contextWindow ?? meta.contextWindow

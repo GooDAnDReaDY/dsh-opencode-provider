@@ -12,6 +12,7 @@ import type { HostState } from '../src/client/api.ts'
 import type { Draft } from '../src/client/settings-draft.ts'
 import { FallbackCard, SecretRedactionCard } from '../src/client/settings-sections.tsx'
 import { PolicyCards } from '../src/client/settings-policy-cards.tsx'
+import { AccountPolicyFields } from '../src/client/settings-account-policy.tsx'
 import { CSS } from '../src/client/styles.ts'
 import { dictionaries } from '../src/client/locales.ts'
 import { GO_PROVIDER } from '../src/provider-ids.ts'
@@ -228,6 +229,75 @@ test('renders policy cards and keeps configured model ids visible', () => {
   assert.match(html, /value="ghost-large"/)
   assert.match(html, /value="free-model"/)
   assert.match(html, /value="paid-model"/)
+})
+
+test('renders release 4 routing, auto-router and account policy controls in EN and ZH', () => {
+  const state = {
+    models: [
+      { id: 'fast-model', name: 'Fast', free: true, contextWindow: 128000 },
+      { id: 'heavy-model', name: 'Heavy', free: false, contextWindow: 1_000_000 },
+      { id: 'opencode/auto', name: 'OpenCode Auto', free: false, contextWindow: 1_000_000 },
+    ],
+  } as unknown as HostState
+  const draft = {
+    routingStrategy: 'adaptive_latency',
+    latencyPenaltyThresholdMs: '2500',
+    autoRouterEnabled: true,
+    autoRouterFastModel: 'ghost-fast',
+    autoRouterBalancedModel: 'fast-model',
+    autoRouterHeavyModel: 'heavy-model',
+    autoRouterVisionModel: '',
+    autoRouterShortPromptMaxChars: '800',
+    autoRouterHeavyContextMinChars: '32000',
+    autoRouterHeavyToolsMinCount: '10',
+    budgetsDailyUsd: '', budgetsWeeklyUsd: '', budgetsSessionUsd: '',
+    budgetsSoftThresholdPct: '80', budgetsOnHardCap: 'block', budgetsFallbackModelId: '', budgetAccounts: [],
+    maxConcurrentPerAccount: '0', maxRpmPerAccount: '0', queueTimeoutMs: '30000', accounts: [],
+    contextGuardMode: 'warn', contextGuardWarnThresholdPct: '85', contextGuardLargeContextModelId: '',
+  } as unknown as Draft
+  const html = renderToStaticMarkup(
+    <PolicyCards t={tEn} draft={draft} update={() => {}} state={state} />,
+  )
+  assert.match(html, /Account routing strategy/)
+  assert.match(html, /Auto-router \(opencode\/auto\)/)
+  assert.match(html, /value="adaptive_latency"/)
+  assert.match(html, /value="ghost-fast"/)
+  assert.match(html, /value="fast-model"/)
+  assert.equal(html.includes('value="opencode/auto"'), false)
+
+  const account = {
+    label: 'work', apiKeyEnv: 'WORK_KEY', tier: 'backup', scheduleEnabled: true,
+    scheduleTimezone: 'UTC', scheduleDays: [1, 2, 3], scheduleStartTime: '09:00', scheduleEndTime: '18:00', scheduleMode: 'allow',
+  }
+  const row = {
+    label: 'work', ref: 'WORK_KEY', default: false, configured: true, source: 'test', active: false,
+    coolingUntil: 0, mark: '', keyStatus: 'ok', usage: null, managed: false,
+    tier: 'backup', scheduleActive: false, ttftP50Ms: 100, ttftP95Ms: 240, errorRate: 0.05,
+  }
+  const en = renderToStaticMarkup(
+    <AccountPolicyFields t={tEn} account={account} stateAccount={row as any} onChange={() => {}} />,
+  )
+  assert.match(en, /Backup/)
+  assert.match(en, /Outside schedule/)
+  assert.match(en, /p95 240 ms/)
+  assert.match(en, /err 5%/)
+  assert.match(en, /Quiet hours/)
+  const zh = renderToStaticMarkup(
+    <AccountPolicyFields t={tZh} account={account} stateAccount={row as any} onChange={() => {}} />,
+  )
+  assert.match(zh, /备用/)
+  assert.match(zh, /不在时间表内/)
+  assert.match(zh, /安静时段/)
+  const errorOnly = renderToStaticMarkup(
+    <AccountPolicyFields
+      t={tEn}
+      account={account}
+      stateAccount={{ ...row, ttftP50Ms: null, ttftP95Ms: null, errorRate: 0.05 } as any}
+      onChange={() => {}}
+    />,
+  )
+  assert.match(errorOnly, /err 5%/)
+  assert.equal(errorOnly.includes('p95 0 ms'), false)
 })
 
 test('styles the secret redaction preview with theme tokens', () => {

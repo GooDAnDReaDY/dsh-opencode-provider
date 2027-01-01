@@ -1,8 +1,11 @@
 import type {
+  AccountTier,
   BudgetHardCapAction,
   ContextGuardMode,
   FallbackTrigger,
   PromptCachingMode,
+  RoutingStrategy,
+  ScheduleMode,
   SecretRedactionMode,
   ToolSchemaOptimization,
 } from '../config.ts'
@@ -46,6 +49,13 @@ export interface Draft {
     apiKeyEnv: string
     maxConcurrentPerAccount?: string
     maxRpmPerAccount?: string
+    tier?: AccountTier
+    scheduleEnabled?: boolean
+    scheduleTimezone?: string
+    scheduleDays?: number[]
+    scheduleStartTime?: string
+    scheduleEndTime?: string
+    scheduleMode?: ScheduleMode
   }>
   modelAccountRules: Array<{ pattern: string; account: string }>
   quotaFallbackModel: string
@@ -81,6 +91,16 @@ export interface Draft {
   contextGuardMode: ContextGuardMode
   contextGuardWarnThresholdPct: string
   contextGuardLargeContextModelId: string
+  routingStrategy: RoutingStrategy
+  latencyPenaltyThresholdMs: string
+  autoRouterEnabled: boolean
+  autoRouterFastModel: string
+  autoRouterBalancedModel: string
+  autoRouterHeavyModel: string
+  autoRouterVisionModel: string
+  autoRouterShortPromptMaxChars: string
+  autoRouterHeavyContextMinChars: string
+  autoRouterHeavyToolsMinCount: string
 }
 
 export function parseSecretList(text: string): string[] {
@@ -162,6 +182,16 @@ export function draftOf(state: HostState): Draft {
     accounts: {},
   }
   const guard = state.config.contextGuard ?? { mode: 'warn' as const, warnThresholdPct: 85, largeContextModelId: '' }
+  const autoRouter = state.config.autoRouter ?? {
+    enabled: false,
+    fastModel: '',
+    balancedModel: '',
+    heavyModel: '',
+    visionModel: '',
+    shortPromptMaxChars: 800,
+    heavyContextMinChars: 32000,
+    heavyToolsMinCount: 10,
+  }
   return {
     revision: state.revision ?? 0,
     apiKeyEnv: state.config.apiKeyEnv,
@@ -207,6 +237,17 @@ export function draftOf(state: HostState): Draft {
       ...(account.maxRpmPerAccount === undefined
         ? {}
         : { maxRpmPerAccount: String(account.maxRpmPerAccount) }),
+      ...(account.tier === undefined || account.tier === 'primary' ? {} : { tier: account.tier }),
+      ...(account.schedule === undefined
+        ? {}
+        : {
+            scheduleEnabled: account.schedule.enabled === true,
+            scheduleTimezone: account.schedule.timezone ?? '',
+            scheduleDays: [...(account.schedule.days ?? [])],
+            scheduleStartTime: account.schedule.startTime ?? '00:00',
+            scheduleEndTime: account.schedule.endTime ?? '23:59',
+            scheduleMode: account.schedule.mode ?? 'allow',
+          }),
     })),
     modelAccountRules: state.config.modelAccountRules.map((rule) => ({ ...rule })),
     quotaFallbackModel: state.config.quotaFallbackModel,
@@ -249,6 +290,16 @@ export function draftOf(state: HostState): Draft {
     contextGuardMode: guard.mode ?? 'warn',
     contextGuardWarnThresholdPct: String(guard.warnThresholdPct ?? 85),
     contextGuardLargeContextModelId: guard.largeContextModelId ?? '',
+    routingStrategy: state.config.routingStrategy ?? 'weighted',
+    latencyPenaltyThresholdMs: String(state.config.latencyPenaltyThresholdMs ?? 5000),
+    autoRouterEnabled: autoRouter.enabled === true,
+    autoRouterFastModel: autoRouter.fastModel ?? '',
+    autoRouterBalancedModel: autoRouter.balancedModel ?? '',
+    autoRouterHeavyModel: autoRouter.heavyModel ?? '',
+    autoRouterVisionModel: autoRouter.visionModel ?? '',
+    autoRouterShortPromptMaxChars: String(autoRouter.shortPromptMaxChars ?? 800),
+    autoRouterHeavyContextMinChars: String(autoRouter.heavyContextMinChars ?? 32000),
+    autoRouterHeavyToolsMinCount: String(autoRouter.heavyToolsMinCount ?? 10),
   }
 }
 
@@ -316,11 +367,36 @@ export function patchOf(draft: Draft): Record<string, unknown> {
       .map((account) => {
         const maxConcurrent = numberOrNull(account.maxConcurrentPerAccount ?? '')
         const maxRpm = numberOrNull(account.maxRpmPerAccount ?? '')
+        const scheduleEnabled = account.scheduleEnabled === true
+        const scheduleTimezone = (account.scheduleTimezone ?? '').trim()
+        const scheduleDays = [...(account.scheduleDays ?? [])]
+        const scheduleStartTime = (account.scheduleStartTime ?? '00:00').trim()
+        const scheduleEndTime = (account.scheduleEndTime ?? '23:59').trim()
+        const scheduleMode = account.scheduleMode ?? 'allow'
+        const hasSchedule = scheduleEnabled
+          || scheduleTimezone !== ''
+          || scheduleDays.length > 0
+          || scheduleStartTime !== '00:00'
+          || scheduleEndTime !== '23:59'
+          || scheduleMode === 'quiet'
         return {
           label: account.label.trim(),
           apiKeyEnv: account.apiKeyEnv.trim(),
           ...(maxConcurrent === null ? {} : { maxConcurrentPerAccount: maxConcurrent }),
           ...(maxRpm === null ? {} : { maxRpmPerAccount: maxRpm }),
+          ...(account.tier === undefined || account.tier === 'primary' ? {} : { tier: account.tier }),
+          ...(hasSchedule
+            ? {
+                schedule: {
+                  enabled: scheduleEnabled,
+                  timezone: scheduleTimezone,
+                  days: scheduleDays,
+                  startTime: scheduleStartTime,
+                  endTime: scheduleEndTime,
+                  mode: scheduleMode,
+                },
+              }
+            : {}),
         }
       })
       .filter((account) => account.label !== '' || account.apiKeyEnv !== ''),
@@ -370,6 +446,18 @@ export function patchOf(draft: Draft): Record<string, unknown> {
       mode: draft.contextGuardMode,
       warnThresholdPct: numberOrNull(draft.contextGuardWarnThresholdPct),
       largeContextModelId: draft.contextGuardLargeContextModelId.trim(),
+    },
+    routingStrategy: draft.routingStrategy,
+    latencyPenaltyThresholdMs: numberOrNull(draft.latencyPenaltyThresholdMs),
+    autoRouter: {
+      enabled: draft.autoRouterEnabled === true,
+      fastModel: draft.autoRouterFastModel.trim(),
+      balancedModel: draft.autoRouterBalancedModel.trim(),
+      heavyModel: draft.autoRouterHeavyModel.trim(),
+      visionModel: draft.autoRouterVisionModel.trim(),
+      shortPromptMaxChars: numberOrNull(draft.autoRouterShortPromptMaxChars),
+      heavyContextMinChars: numberOrNull(draft.autoRouterHeavyContextMinChars),
+      heavyToolsMinCount: numberOrNull(draft.autoRouterHeavyToolsMinCount),
     },
   }
 }

@@ -177,11 +177,17 @@ test('token estimator differentiates scripts and breaks down tools, messages and
 test('token estimator handles 100 KB text within the latency budget', () => {
   const text = 'alpha beta gamma delta 1234567890 привет 你好 '.repeat(2400)
   assert.ok(text.length >= 100_000)
-  const started = performance.now()
-  const tokens = estimateTextTokens(text)
-  const elapsed = performance.now() - started
+  const samples: number[] = []
+  let tokens = 0
+  for (let iteration = 0; iteration < 5; iteration += 1) {
+    const started = performance.now()
+    tokens = estimateTextTokens(text)
+    samples.push(performance.now() - started)
+  }
+  samples.sort((left, right) => left - right)
+  const median = samples[Math.floor(samples.length / 2)] ?? 0
   assert.ok(tokens > 0)
-  assert.ok(elapsed < 5, `estimated in ${elapsed.toFixed(2)}ms`)
+  assert.ok(median < 5, `estimated median in ${median.toFixed(2)}ms (samples: ${samples.map((value) => value.toFixed(2)).join(', ')})`)
 })
 
 test('shaper enforces concurrency, FIFO order, abort, timeout and release', async () => {

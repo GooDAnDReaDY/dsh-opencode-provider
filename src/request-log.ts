@@ -19,6 +19,12 @@ export interface RequestOutcome {
   attempts?: number
   /** Requested model when a fallback model actually served the request. */
   requestedModel?: string
+  /** Virtual opencode/auto model name when auto-routing was used. */
+  virtualModel?: string
+  /** Auto-router decision reason (images, heavy_context, short_prompt, ...). */
+  autoReason?: string
+  /** Auto-router selected tier (fast, balanced, heavy, vision). */
+  autoTier?: string
   /** Why a mid-stream retry happened before useful output. */
   retryReason?: string
   /** DSH session id for per-model cost attribution; opaque, never prompt text. */
@@ -61,6 +67,10 @@ export interface RequestUsageRecord {
   cacheWriteTokens: number
   toolSchemaSavedChars?: number
   toolSchemaSavedTokens?: number
+  requestedModel?: string
+  virtualModel?: string
+  autoReason?: string
+  autoTier?: string
 }
 
 export interface ModelRequestHeatmap {
@@ -128,6 +138,9 @@ export function recordRequest(
           ...(outcome.error === undefined ? {} : { error: outcome.error }),
           ...(outcome.attempts === undefined ? {} : { attempts: outcome.attempts }),
           ...(outcome.requestedModel === undefined ? {} : { requestedModel: outcome.requestedModel }),
+          ...(outcome.virtualModel === undefined ? {} : { virtualModel: outcome.virtualModel }),
+          ...(outcome.autoReason === undefined ? {} : { autoReason: outcome.autoReason }),
+          ...(outcome.autoTier === undefined ? {} : { autoTier: outcome.autoTier }),
           ...(outcome.retryReason === undefined ? {} : { retryReason: outcome.retryReason }),
           ...(outcome.session === undefined || outcome.session === '' ? {} : { session: outcome.session }),
           ...(outcome.inputTokens === undefined ? {} : { inputTokens: outcome.inputTokens }),
@@ -205,6 +218,18 @@ export async function readRequestUsage(
     if (input + output + cacheRead + cacheWrite === 0) continue
     const savedChars = nonNegative(record.toolSchemaSavedChars)
     const savedTokens = nonNegative(record.toolSchemaSavedTokens)
+    const requestedModel = typeof record.requestedModel === 'string' && record.requestedModel !== ''
+      ? record.requestedModel
+      : undefined
+    const virtualModel = typeof record.virtualModel === 'string' && record.virtualModel !== ''
+      ? record.virtualModel
+      : undefined
+    const autoReason = typeof record.autoReason === 'string' && record.autoReason !== ''
+      ? record.autoReason
+      : undefined
+    const autoTier = typeof record.autoTier === 'string' && record.autoTier !== ''
+      ? record.autoTier
+      : undefined
     out.push({
       session,
       provider,
@@ -216,6 +241,10 @@ export async function readRequestUsage(
       cacheWriteTokens: cacheWrite,
       ...(savedChars > 0 ? { toolSchemaSavedChars: savedChars } : {}),
       ...(savedTokens > 0 ? { toolSchemaSavedTokens: savedTokens } : {}),
+      ...(requestedModel === undefined ? {} : { requestedModel }),
+      ...(virtualModel === undefined ? {} : { virtualModel }),
+      ...(autoReason === undefined ? {} : { autoReason }),
+      ...(autoTier === undefined ? {} : { autoTier }),
     })
   }
   return out

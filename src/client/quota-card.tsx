@@ -114,6 +114,8 @@ function routingLabel(reason: string, t: (key: string) => string): string {
   if (reason === 'quota-fallback') return t('routingFallback')
   if (reason === 'context-guard') return t('routingContextGuard')
   if (reason === 'budget-fallback') return t('routingBudgetFallback')
+  if (reason === 'outside_schedule') return t('routingOutsideSchedule')
+  if (reason === 'auto-router') return t('routingAutoRouter')
   return t('routingDefault')
 }
 

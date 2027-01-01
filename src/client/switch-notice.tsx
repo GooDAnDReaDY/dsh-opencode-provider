@@ -173,15 +173,18 @@ export function SwitchNotice({ sessionId, t }: SwitchNoticeProps): ReactNode {
   const modelChanged = notice.reason === 'model-fallback'
     || notice.reason === 'context-guard'
     || notice.reason === 'budget-fallback'
+    || notice.reason === 'auto-router'
     || (notice.requestedModel !== undefined && notice.requestedModel !== notice.model)
   if (modelChanged) {
     const reason = notice.reason === 'context-guard'
       ? t('routingContextGuard')
       : notice.reason === 'budget-fallback'
         ? t('routingBudgetFallback')
-        : notice.reason === 'model-fallback' || notice.reason === 'quota-fallback'
-          ? t('routingModelFallback')
-          : t('routingRotation')
+        : notice.reason === 'auto-router'
+          ? t('routingAutoRouter')
+          : notice.reason === 'model-fallback' || notice.reason === 'quota-fallback'
+            ? t('routingModelFallback')
+            : t('routingRotation')
     return (
       <div className="oc-switch-notice" role="status">
         {t('modelSwitchNotice')
@@ -190,7 +193,11 @@ export function SwitchNotice({ sessionId, t }: SwitchNoticeProps): ReactNode {
       </div>
     )
   }
-  const reason = notice.reason === 'quota-fallback' ? t('routingFallback') : t('routingRotation')
+  const reason = notice.reason === 'quota-fallback'
+    ? t('routingFallback')
+    : notice.reason === 'outside_schedule'
+      ? t('routingOutsideSchedule')
+      : t('routingRotation')
   return (
     <div className="oc-switch-notice" role="status">
       {t('accountSwitchNotice')

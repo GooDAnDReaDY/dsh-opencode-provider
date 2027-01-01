@@ -195,7 +195,7 @@ function ShaperCard({ t, draft, update }: CardProps): ReactNode {
 }
 
 function ContextGuardCard({ t, draft, update, state }: CardProps): ReactNode {
-  const models = state?.models ?? []
+  const models = (state?.models ?? []).filter((model) => model.id !== 'opencode/auto')
   const configured = draft.contextGuardLargeContextModelId !== ''
     && !models.some((model) => model.id === draft.contextGuardLargeContextModelId)
   return (
@@ -239,9 +239,133 @@ function ContextGuardCard({ t, draft, update, state }: CardProps): ReactNode {
   )
 }
 
+function ModelSelect(props: {
+  t: Translate
+  label: string
+  value: string
+  models: ReadonlyArray<{ id: string; name: string }>
+  onChange: (value: string) => void
+}): ReactNode {
+  const { t, label, value, models, onChange } = props
+  const configured = value !== '' && !models.some((model) => model.id === value)
+  return (
+    <label className="oc-field">
+      <span className="oc-label">{label}</span>
+      <select className="oc-select" value={value} onChange={(event) => onChange(event.target.value)}>
+        <option value="">{t('off')}</option>
+        {configured ? <option value={value}>{value}</option> : null}
+        {models.map((model) => (
+          <option key={model.id} value={model.id}>{model.name} ({model.id})</option>
+        ))}
+      </select>
+    </label>
+  )
+}
+
+function RoutingStrategyCard({ t, draft, update }: CardProps): ReactNode {
+  return (
+    <section className="oc-card">
+      <h3 className="oc-card-title">{t('routingStrategy')}</h3>
+      <p className="oc-hint">{t('routingStrategyHint')}</p>
+      <div className="oc-grid">
+        <label className="oc-field">
+          <span className="oc-label">{t('routingStrategy')}</span>
+          <select
+            className="oc-select"
+            value={draft.routingStrategy}
+            onChange={(event) => update({ routingStrategy: event.target.value as Draft['routingStrategy'] })}
+          >
+            <option value="weighted">{t('routingStrategyWeighted')}</option>
+            <option value="adaptive_latency">{t('routingStrategyAdaptive')}</option>
+          </select>
+        </label>
+        <Field
+          t={t}
+          label={t('latencyPenaltyThresholdMs')}
+          hint={t('latencyPenaltyThresholdMsHint')}
+          number
+          value={draft.latencyPenaltyThresholdMs}
+          onChange={(value) => update({ latencyPenaltyThresholdMs: value })}
+        />
+      </div>
+    </section>
+  )
+}
+
+function AutoRouterCard({ t, draft, update, state }: CardProps): ReactNode {
+  const models = (state?.models ?? []).filter((model) => model.id !== 'opencode/auto')
+  return (
+    <section className="oc-card">
+      <h3 className="oc-card-title">{t('autoRouter')}</h3>
+      <p className="oc-hint">{t('autoRouterHint')}</p>
+      <label className="oc-row">
+        <input
+          type="checkbox"
+          checked={draft.autoRouterEnabled}
+          onChange={(event) => update({ autoRouterEnabled: event.target.checked })}
+        />
+        <span>{t('autoRouterEnabled')}</span>
+      </label>
+      <div className="oc-grid">
+        <ModelSelect
+          t={t}
+          label={t('autoRouterFastModel')}
+          value={draft.autoRouterFastModel}
+          models={models}
+          onChange={(value) => update({ autoRouterFastModel: value })}
+        />
+        <ModelSelect
+          t={t}
+          label={t('autoRouterBalancedModel')}
+          value={draft.autoRouterBalancedModel}
+          models={models}
+          onChange={(value) => update({ autoRouterBalancedModel: value })}
+        />
+        <ModelSelect
+          t={t}
+          label={t('autoRouterHeavyModel')}
+          value={draft.autoRouterHeavyModel}
+          models={models}
+          onChange={(value) => update({ autoRouterHeavyModel: value })}
+        />
+        <ModelSelect
+          t={t}
+          label={t('autoRouterVisionModel')}
+          value={draft.autoRouterVisionModel}
+          models={models}
+          onChange={(value) => update({ autoRouterVisionModel: value })}
+        />
+        <Field
+          t={t}
+          label={t('autoRouterShortPromptMaxChars')}
+          number
+          value={draft.autoRouterShortPromptMaxChars}
+          onChange={(value) => update({ autoRouterShortPromptMaxChars: value })}
+        />
+        <Field
+          t={t}
+          label={t('autoRouterHeavyContextMinChars')}
+          number
+          value={draft.autoRouterHeavyContextMinChars}
+          onChange={(value) => update({ autoRouterHeavyContextMinChars: value })}
+        />
+        <Field
+          t={t}
+          label={t('autoRouterHeavyToolsMinCount')}
+          number
+          value={draft.autoRouterHeavyToolsMinCount}
+          onChange={(value) => update({ autoRouterHeavyToolsMinCount: value })}
+        />
+      </div>
+    </section>
+  )
+}
+
 export function PolicyCards(props: CardProps): ReactNode {
   return (
     <>
+      <RoutingStrategyCard {...props} />
+      <AutoRouterCard {...props} />
       <BudgetCard {...props} />
       <ShaperCard {...props} />
       <ContextGuardCard {...props} />

@@ -104,6 +104,9 @@ graph LR
 - **Бюджетные лимиты**: необязательные USD-лимиты `dailyUsd` / `weeklyUsd` / `sessionUsd` на провайдера и отдельные аккаунты. Дневные/недельные периоды считаются по UTC (неделя с понедельника 00:00 UTC), сессионные — по id текущей сессии DSH; расход берется из персистентного request log, поэтому рестарт не сбрасывает дневной/недельный счётчик. Мягкий порог предупреждает один раз за период/сессию, жёсткий лимит выполняет `onHardCap` (`block` → `BUDGET_EXCEEDED`, `rotate_account` или `fallback_free` на `fallbackModelId`). Запросы без известной цены учитываются как `$0` с пометкой `unpricedRequests`; `/state` и `/analytics` отдают статус бюджетов (`ok`/`soft`/`hard`), а снятие/увеличение лимита применяется со следующего запроса без рестарта.
 - **Шейпер параллельности и RPM**: необязательные `maxConcurrentPerAccount` и `maxRpmPerAccount` на аккаунт с FIFO-очередью и `queueTimeoutMs` (`QUEUE_TIMEOUT`); отмена через `AbortSignal` мгновенно удаляет запрос из очереди, слот освобождается в `finally` при успехе, ошибке или отмене. Если предпочтительный аккаунт занят, а другой свободен (без жёсткого pinned-ограничения), запрос сразу уходит на свободный аккаунт; `0` полностью прозрачно. `/state` отдаёт `inFlight`/`queued` по аккаунтам и полный снимок `/state.shaper`.
 - **Оценка контекста и Context Guard**: быстрая локальная эвристика перед отправкой (`system + tools + messages + images`, отдельные коэффициенты латиницы/кириллицы/CJK, JSON-схемы инструментов, code-блоки и фиксированные 1024 токена на изображение). `contextGuard.mode` по умолчанию `warn` (пишет предупреждение с разбивкой и метаданные `estimatedInputTokens`, `contextWindow`, `contextUtilizationPct`, `contextBreakdown` в request log; никогда не блокирует), `off` отключает оценку, а `auto_upgrade_window` при ≥98% перенаправляет запрос на `largeContextModelId` до сети.
+- **Адаптивная маршрутизация аккаунтов**: `routingStrategy` по умолчанию `weighted` (порядок из конфигурации); `adaptive_latency` оценивает аккаунты по кольцевому буферу последних 20 запросов на аккаунт в окне 15 минут (EWMA TTFT, p50/p95 TTFT, доля ошибок, затухание по времени) и сортирует по `baseWeight × latencyFactor × stabilityFactor`. `latencyPenaltyThresholdMs` по умолчанию 5000; новые аккаунты нейтральны, отмена пользователем и таймаут очереди не штрафуют, ошибки запроса/модели, не относящиеся к аккаунту (например 400 о неподдерживаемом протоколе), остаются в логе без штрафа здоровью, pinned-аккаунты и правила моделей сохраняются, а sticky/promoted остаются первыми, пока деградация не критична. `/state.accounts[]` отдаёт `ttftP50Ms`, `ttftP95Ms` и `errorRate`; в настройках рядом с аккаунтом показываются компактные бейджи здоровья.
+- **Уровни аккаунтов и расписания**: у аккаунта есть `tier` (`primary` по умолчанию или `backup`); резервные аккаунты пробуются только после исчерпания/недоступности всех primary (cooldown, бюджет, вне расписания, отключён или ошибка в этом запросе). Опциональное `schedule` (`enabled`, IANA `timezone`, `days` 0–6, `startTime`/`endTime` `HH:MM` с переходом через полночь, `mode` `allow`/`quiet`) фильтрует аккаунты до отправки; пропущенные логируются с причиной `outside_schedule`, а если все аккаунты вне расписания, возвращается `NO_ACCOUNT_IN_SCHEDULE` с ближайшим окном активности. `/state.accounts[]` отдаёт `tier` и `scheduleActive`; в настройках есть выбор роли, редактор расписания и статусы. Sticky backup-аккаунт возвращается к primary, как только primary снова доступен.
+- **Авто-роутер `opencode/auto`**: при `autoRouter.enabled` виртуальная модель `opencode/auto` появляется в каталоге и детерминированно маршрутизирует локально без дополнительных сетевых вызовов: изображения → `visionModel` (fallback `heavyModel`), большой контекст / много инструментов / маркеры сложного анализа → `heavyModel`, короткий запрос без инструментов → `fastModel`, остальное → `balancedModel`. Пороги: `shortPromptMaxChars` (800), `heavyContextMinChars` (32000), `heavyToolsMinCount` (10); ручной оверрайд в запросе (`@auto:fast`, `[auto=heavy]`, `/auto vision`) имеет приоритет. Request log пишет виртуальное имя (`requestedModel`/`virtualModel`), фактическую модель, `autoReason` и `autoTier`; токены и стоимость относятся к фактической модели, аналитика агрегирует `autoRoutedRequests`, `autoReasons` и `autoRoutes`. Выбранная модель проходит обычный account failover и межмодельный fallback. При выключенной опции (по умолчанию) каталог и поведение не меняются; запрос `opencode/auto` при выключенном роутере даёт `AUTO_ROUTER_DISABLED`.
 - **Sidebar-карточка квот**: режим **Auto / Always / Off** в разделе **Sidebar**; `Auto` показывает карточку при наличии Go-расхода, `Off` останавливает фоновый polling.
 - **Квоты по каждому аккаунту**: отображение индивидуального расхода за 5 часов, неделю и месяц; активный аккаунт управляет сайдбаром и панелью.
 - **Runway по каждому аккаунту**: оценка времени до исчерпания по среднему темпу каждого окна; отмечается первое окно, которое закончится раньше сброса. Оценка приблизительная: API отдаёт только текущий процент и время сброса.
@@ -112,9 +115,9 @@ graph LR
 - **Per-model overrides**: контекст и лимит вывода настраиваются для каждой модели; `0` убирает лимит вывода.
 - **Квотный fallback**: выберите бесплатную модель в настройках; при ошибке квоты Go тот же запрос один раз повторяется через Console/Zen. Если fallback тоже не сработал, возвращается исходная ошибка квоты.
 - **Липкий аккаунт**: последний успешный аккаунт предпочитается в том же диалоге и сохраняется между перезапусками в локальном `sticky.json` (только хешированные session id и fingerprint ключей); явные правила модели, закреплённый аккаунт и квотный fallback имеют приоритет.
-- **Трассировка маршрутизации**: панель квот показывает последние решения (`rule`, `sticky`, `rotation`, `quota-fallback`, `model-fallback`) без промптов и ключей.
+- **Трассировка маршрутизации**: панель квот показывает последние решения (`rule`, `sticky`, `rotation`, `quota-fallback`, `model-fallback`, `outside_schedule`, `auto-router`) без промптов и ключей.
 - **Статистика по аккаунтам**: в request log пишутся `ok`, `latencyMs`, `ttftMs` и `error`; heatmap показывает таблицу запросов, ошибок и средних latency/TTFT по каждому аккаунту.
-- **Почасовой Heatmap запросов**: сетка «день недели × час» в локальном времени плюс суточная полоса агрегации. Фильтры переключают отображение между всеми запросами, конкретной моделью и аккаунтом. Лог `~/.dsh/storages/dsh-opencode/requests.jsonl` хранит только метаданные `{at, provider, model, purpose, account, reason, ok, latencyMs, ttftMs, error, attempts, requestedModel, retryReason, session, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, redactedCount, ruleTypes, toolSchemaSavedChars, toolSchemaSavedTokens, estimatedInputTokens, contextWindow, contextUtilizationPct, contextBreakdown}` (опциональные поля опускаются, когда неприменимы; промпты, ответы, ключи и значения секретов не сохраняются).
+- **Почасовой Heatmap запросов**: сетка «день недели × час» в локальном времени плюс суточная полоса агрегации. Фильтры переключают отображение между всеми запросами, конкретной моделью и аккаунтом. Лог `~/.dsh/storages/dsh-opencode/requests.jsonl` хранит только метаданные `{at, provider, model, purpose, account, reason, ok, latencyMs, ttftMs, error, attempts, requestedModel, retryReason, session, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, redactedCount, ruleTypes, toolSchemaSavedChars, toolSchemaSavedTokens, estimatedInputTokens, contextWindow, contextUtilizationPct, contextBreakdown, virtualModel, autoReason, autoTier}` (опциональные поля опускаются, когда неприменимы; промпты, ответы, ключи и значения секретов не сохраняются).
 - **Стабильный заголовок `x-opencode-session`**: вычисляется из устойчивого ID сессии DSH, обеспечивая одинаковый ключ маршрутизации при повторах и диалоге.
 - **Живой каталог моделей**: автоматическое чтение `/v1/models` с резервным fallback из `models.dev`.
 - **Режимы прокси**: live-параметр `proxyMode` (`system`, `direct` или `custom`) управляет инференсом, каталогом и проверкой квот. `system` следует окружению хоста `HTTP_PROXY`/`HTTPS_PROXY`; `direct` принудительно идёт напрямую, игнорируя прокси-окружение; `custom` использует `proxyUrl` (HTTP, HTTPS или SOCKS5) с переиспользуемым dispatcher. Поведение по умолчанию не изменилось: пустой `proxyUrl` наследует системный прокси хоста, `proxyUrl: ""` не означает direct; старые конфиги с непустым `proxyUrl` остаются custom. `proxyUsername` и пароль из credential-сервиса включают Basic auth для HTTP и SOCKS5; пароль не возвращается в браузер. В режиме `system` также можно добавить `opencode.ai` в `NO_PROXY`, чтобы обойти прокси хоста.
@@ -182,9 +185,14 @@ dsh plugin --profile web add @goodandready/dsh-opencode-provider@<version>
     # maxRpmPerAccount: 0
     # queueTimeoutMs: 30000
     # contextGuard: { mode: warn, warnThresholdPct: 85, largeContextModelId: "" }
+    # routingStrategy: weighted       # weighted | adaptive_latency
+    # latencyPenaltyThresholdMs: 5000
+    # autoRouter: { enabled: false, fastModel: "", balancedModel: "", heavyModel: "", visionModel: "", shortPromptMaxChars: 800, heavyContextMinChars: 32000, heavyToolsMinCount: 10 }
     accounts:
       - label: Go #2
         apiKeyEnv: OPENCODE_API_KEY_2
+        # tier: backup
+        # schedule: { enabled: true, timezone: Europe/Moscow, days: [1, 2, 3, 4, 5], startTime: "09:00", endTime: "18:00", mode: allow }
     activeAccount: ''            # метка аккаунта для принудительного закрепления
 ```
 
@@ -200,6 +208,8 @@ dsh plugin --profile web add @goodandready/dsh-opencode-provider@<version>
 Добавьте второй аккаунт в **Настройки → OpenCode → Accounts**: укажите метку (например, `Go #2`) и имя переменной/credential (`OPENCODE_API_KEY_2`), вставьте ключ и сохраните. Аккаунт по умолчанию (`default`) всегда обслуживает запросы первым, если не закреплен другой.
 
 При ошибке авторизации, исчерпании лимита или rate limit адаптер помечает ключ периодом охлаждения (cooldown) и немедленно повторяет запрос со следующим доступным аккаунтом. Состояния cooldown сохраняются между перезапусками в `~/.dsh/storages/dsh-opencode/cooldowns.json` по SHA-256 хешу ключа — сырые токены на диск не записываются.
+
+Аккаунт можно пометить `tier: 'backup'` (по умолчанию `primary`): резерв получает трафик только после недоступности/отказа всех primary, поэтому запасной ключ не расходуется при живом основном. Опциональное `schedule` (`enabled`, `timezone`, `days`, `startTime`, `endTime`, `mode: allow | quiet`; поддерживаются ночные окна `22:00`–`08:00` с семантикой дня начала) исключает аккаунт вне расписания с причиной `outside_schedule`; если все аккаунты вне расписания, возвращается `NO_ACCOUNT_IN_SCHEDULE` с ближайшим окном активности в сообщении и `error.nextActiveAt`. `routingStrategy: 'adaptive_latency'` дополнительно упорядочивает аккаунты по свежим TTFT/стабильности, сохраняя pinned и правила моделей и разрывая sticky только при критической деградации.
 
 ### Правила привязки «модель ➔ аккаунт»
 
@@ -218,10 +228,12 @@ modelAccountRules:
 В разделе **Настройки → OpenCode**:
 - **Key**: статус ключа, вставка, импорт из OpenCode CLI, очистка и кнопка **Test connection** с замером задержки.
 - **Quota**: шкалы расхода за 5 часов, неделю и месяц с датами сброса и предупреждениями при 80% и 95%.
-- **Accounts**: управление пулом дополнительных учетных записей.
+- **Accounts**: управление пулом дополнительных учетных записей; у каждого аккаунта есть роль **Primary / Backup**, редактор расписания активности (часовой пояс, дни недели, начало/конец, режим allow/quiet), статусы **Активен** / **Вне расписания** / **Резерв** и компактные бейджи здоровья p95/ошибок.
 - **Models**: поиск, обновление каталога, фильтрация allowlist, переопределение транспорта и просмотр стоимости токенов.
 - **Model fallback**: включение межмодельного fallback, выбор триггеров и редактор цепочек с проверкой циклов и неизвестных моделей.
 - **Secret redaction**: режимы `Off` / `Redact` / `Block`, уведомление composer, пользовательские regex и allowlist, локальный тест паттерна с предпросмотром.
+- **Account routing strategy**: выбор `weighted` / `adaptive_latency` и порог TTFT-штрафа; бейджи p95/ошибок показывают текущее здоровье аккаунтов.
+- **Auto-router (`opencode/auto`)**: включение виртуальной модели, выбор моделей fast/balanced/heavy/vision (сохранённые id вне каталога остаются доступны) и пороги short-prompt/heavy-context/heavy-tools.
 - **Budgets**: дневные/недельные/сессионные USD-лимиты, мягкий порог, политика жёсткого лимита (`block` / `fallback_free` / `rotate_account`), fallback-модель и переопределения по аккаунтам; при включённой карточке квот в сайдбаре отображаются строки прогресса бюджета.
 - **Concurrency & rate shaper**: глобальные и по-аккаунтные лимиты `maxConcurrentPerAccount` / `maxRpmPerAccount`, `queueTimeoutMs`; `/state` отдаёт живые счётчики `inFlight` / `queued`.
 - **Context guard**: режимы `off` / `warn` / `auto_upgrade_window`, порог предупреждения и выбор модели с большим контекстом.
@@ -284,6 +296,43 @@ contextGuard:
 
 Бюджеты проверяются до отправки запроса по персистентным записям request log. Дневной период сбрасывается в 00:00 UTC, недельный — в понедельник 00:00 UTC, сессионный следует за id текущей сессии DSH. Мягкий порог логирует предупреждение и создаёт одно composer-уведомление за период/сессию; жёсткий лимит возвращает структурированную ошибку `BUDGET_EXCEEDED` (лимит, расход, время сброса), ротирует аккаунт или перенаправляет на `fallbackModelId`. Запросы с неизвестной ценой считаются как `$0` с `unpricedRequests`. `GET /dsh-opencode/state` и `/analytics` отдают `budgets`, а `/state.accounts[]` — живые счётчики `inFlight`/`queued`. Шейпер ограничивает параллельность и RPM на аккаунт через FIFO-очередь; отмена по `AbortSignal` мгновенна, при превышении `queueTimeoutMs` возвращается `QUEUE_TIMEOUT` с сохранением failover. Ограничения аккаунта задаются `accounts[].maxConcurrentPerAccount`/`maxRpmPerAccount`. Context Guard — эвристика без блокировки в режиме `warn`; `auto_upgrade_window` при ≥98% переключает модель до сети и пишет оценку в request log.
 
+### Адаптивная маршрутизация, уровни аккаунтов, расписания и `opencode/auto`
+
+Настраивается в **Настройки → OpenCode** или в YAML:
+
+```yaml
+routingStrategy: adaptive_latency  # weighted (по умолчанию) | adaptive_latency
+latencyPenaltyThresholdMs: 5000
+autoRouter:
+  enabled: true
+  fastModel: "fast-model-id"
+  balancedModel: "balanced-model-id"
+  heavyModel: "heavy-model-id"
+  visionModel: "vision-model-id"
+  shortPromptMaxChars: 800
+  heavyContextMinChars: 32000
+  heavyToolsMinCount: 10
+accounts:
+  - label: primary-work
+    apiKeyEnv: OPENCODE_API_KEY_1
+  - label: reserve
+    apiKeyEnv: OPENCODE_API_KEY_2
+    tier: backup
+    schedule:
+      enabled: true
+      timezone: Europe/Moscow
+      days: [1, 2, 3, 4, 5]
+      startTime: "09:00"
+      endTime: "18:00"
+      mode: allow
+```
+
+`adaptive_latency` хранит кольцевой буфер последних 20 завершённых запросов на аккаунт в 15-минутном окне, считает EWMA/p50/p95 TTFT и долю ошибок с затуханием по времени. Итоговый вес равен `baseWeight × latencyFactor × stabilityFactor`; холодные аккаунты стартуют с 1.0, а медленные/ошибающиеся восстанавливаются по мере затухания. Отмены пользователем и таймауты очереди игнорируются. Pinned-аккаунты и правила моделей не переупорядочиваются; sticky/promoted остаются первыми, пока не критическая деградация (вес ≤ 0.25 или ошибок ≥ 50%). Метрики здоровья видны в `/state.accounts[]` (`ttftP50Ms`, `ttftP95Ms`, `errorRate`) и бейджами в карточке аккаунта.
+
+Правила tier и расписания применяются до сортировки аккаунтов. Backup-кандидаты идут после primary и пробуются только после исчерпания/недоступности всех primary, включая failover внутри одного запроса. `schedule.days`: 0 = воскресенье … 6 = суббота, пустой список означает все дни; для ночного окна указанный день — день начала. `mode: quiet` инвертирует окно. `/state.accounts[]` отдаёт `tier` и `scheduleActive`.
+
+При `autoRouter.enabled: true` виртуальная модель `opencode/auto` добавляется в каталог и маршрутизируется локально детерминированно за O(N): ручной оверрайд (`@auto:fast`, `[auto=heavy]`, `/auto vision`), изображения → `visionModel` (fallback `heavyModel`), большой контекст / много инструментов / маркеры сложного анализа → `heavyModel`, короткий запрос без инструментов → `fastModel`, иначе `balancedModel`. Выбранная модель наследует обычную ротацию аккаунтов, cooldown и межмодельные fallback-цепочки; токены и стоимость относятся к фактически обслуженной модели. Request log фиксирует `requestedModel`/`virtualModel`, фактическую модель, `autoReason`, `autoTier`; аналитика добавляет `autoRoutedRequests`, `autoReasons`, `autoRoutes`. С выключенной опцией (по умолчанию) каталог и маршрутизация не меняются.
+
 ## Команды CLI
 
 ```bash
@@ -329,9 +378,9 @@ contextGuard:
 
 ## Визуальная проверка
 
-![OpenCode: бюджеты, шейпер, Context Guard и панель квот](media/visual-verification.png)
+![OpenCode: адаптивный роутинг, уровни аккаунтов, расписания и авто-роутер](media/visual-verification.png)
 
-Визуальная проверка кандидата 0.5.60 в тестовом профиле DSH Web (светлая тема): карточка Budgets с лимитами по аккаунтам, Concurrency and rate shaper, настройки Token estimator и Context Guard, а также строки прогресса бюджетов в карточке и панели квот.
+Визуальная проверка кандидата 0.5.61 в тестовом профиле DSH Web (светлая тема): политика аккаунтов с состояниями Primary/Active и Backup/Outside schedule, карточка Account routing strategy (Adaptive latency / 5000 мс) и настройки Auto-router (opencode/auto) с целевыми моделями тиров и порогами.
 
 ## Лицензия
 

@@ -4,6 +4,8 @@ import {
   DEFAULT_GO_API_BASE,
   DEFAULT_GO_ZEN_BASE,
   DEFAULT_USAGE_URL,
+  type AccountScheduleConfig,
+  type AccountTier,
   type Config,
   type ResolvedConfig,
 } from './config.ts'
@@ -11,6 +13,7 @@ import { fallbackChainsError } from './fallback-chains.ts'
 import { normalizeProxyUrl, normalizeProxyUsername, parseProxyMode } from './proxy.ts'
 import {
   cleanAccounts,
+  cleanAutoRouter,
   cleanBooleanRecord,
   cleanBudgets,
   cleanContextGuard,
@@ -112,6 +115,8 @@ export function configOps(
       apiKey?: string
       maxConcurrentPerAccount?: number
       maxRpmPerAccount?: number
+      tier?: AccountTier
+      schedule?: AccountScheduleConfig
     }> = []
     for (const account of incoming) {
       if (account.apiKeyEnv !== '' && !refAllowed(account.apiKeyEnv, allowedRefs)) {
@@ -170,10 +175,22 @@ export function configOps(
       ? null
       : cleanBudgets(patch.budgets, current.budgets))
   }
+  if ('routingStrategy' in patch) {
+    const value = patch.routingStrategy
+    if (value === null || value === undefined) set('routingStrategy', null)
+    else if (value === 'weighted' || value === 'adaptive_latency') set('routingStrategy', value)
+    else throw new HttpError(400, 'routingStrategy must be weighted or adaptive_latency', 'BAD_REQUEST')
+  }
+  if ('autoRouter' in patch) {
+    set('autoRouter', patch.autoRouter === null || patch.autoRouter === undefined
+      ? null
+      : cleanAutoRouter(patch.autoRouter, current.autoRouter))
+  }
   for (const [field, max] of [
     ['maxConcurrentPerAccount', 1000],
     ['maxRpmPerAccount', 100_000],
     ['queueTimeoutMs', 2_147_483_647],
+    ['latencyPenaltyThresholdMs', 600_000],
   ] as const) {
     if (!(field in patch)) continue
     const value = patch[field]

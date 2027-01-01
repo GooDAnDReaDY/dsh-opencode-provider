@@ -5,6 +5,16 @@ interface ProviderErrorBody {
   message?: string
 }
 
+export function isTransientLlmError(error: LlmError): boolean {
+  return error.code === 'RATE_LIMIT'
+    || error.code === 'QUOTA'
+    || error.code === 'SERVER'
+    || error.code === 'TIMEOUT'
+    || error.code === 'TRANSPORT'
+    || error.code === 'EMPTY_RESPONSE'
+    || error.code === 'QUEUE_TIMEOUT'
+}
+
 function parseErrorBody(text: string): ProviderErrorBody {
   try {
     const body = JSON.parse(text) as unknown

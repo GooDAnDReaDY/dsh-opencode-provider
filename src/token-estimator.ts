@@ -26,54 +26,32 @@ export interface ContextGuardOutcome {
   upgradeModel?: string
 }
 
-export function estimateTextTokens(text: string): number {
-  if (text === '') return 0
+function countPlainRange(
+  text: string,
+  start: number,
+  end: number,
+  totals: { latin: number; cyrillic: number; cjk: number; spaces: number },
+): void {
   let latin = 0
   let cyrillic = 0
   let cjk = 0
-  let code = 0
   let spaces = 0
-  let ticks = 0
-  let inCode = false
-  const length = text.length
-  for (let index = 0; index < length; index += 1) {
+  for (let index = start; index < end; index += 1) {
     const char = text.charCodeAt(index)
     if (char < 0x80) {
-      if (char === 96) {
-        ticks += 1
-        if (ticks === 3) {
-          inCode = !inCode
-          ticks = 0
-        }
-        continue
-      }
-      if (ticks > 0) {
-        latin += ticks
-        ticks = 0
-      }
-      if (inCode) code += 1
-      else if (char <= 32) spaces += 1
+      if (char <= 32) spaces += 1
       else latin += 1
       continue
     }
-    if (ticks > 0) {
-      latin += ticks
-      ticks = 0
-    }
-    if (char >= 0xd800 && char <= 0xdbff && index + 1 < length) {
+    if (char >= 0xd800 && char <= 0xdbff && index + 1 < end) {
       const low = text.charCodeAt(index + 1)
       if (low >= 0xdc00 && low <= 0xdfff) {
         const point = 0x10000 + ((char - 0xd800) << 10) + (low - 0xdc00)
-        if (inCode) code += 1
-        else if (point >= 0x20000 && point <= 0x3134f) cjk += 1
+        if (point >= 0x20000 && point <= 0x3134f) cjk += 1
         else latin += 1
         index += 1
         continue
       }
-    }
-    if (inCode) {
-      code += 1
-      continue
     }
     if (char >= 0x0400 && char <= 0x04ff) {
       cyrillic += 1
@@ -89,8 +67,43 @@ export function estimateTextTokens(text: string): number {
       latin += 1
     }
   }
-  if (ticks > 0) latin += ticks
-  return Math.ceil(latin / 4 + cyrillic / 2.5 + cjk / 1.5 + code / 3 + spaces / 5)
+  totals.latin += latin
+  totals.cyrillic += cyrillic
+  totals.cjk += cjk
+  totals.spaces += spaces
+}
+
+function countCodePointsRange(text: string, start: number, end: number): number {
+  let count = 0
+  for (let index = start; index < end; index += 1) {
+    const char = text.charCodeAt(index)
+    if (char >= 0xd800 && char <= 0xdbff && index + 1 < end) {
+      const low = text.charCodeAt(index + 1)
+      if (low >= 0xdc00 && low <= 0xdfff) index += 1
+    }
+    count += 1
+  }
+  return count
+}
+
+export function estimateTextTokens(text: string): number {
+  if (text === '') return 0
+  const totals = { latin: 0, cyrillic: 0, cjk: 0, spaces: 0 }
+  let code = 0
+  let inCode = false
+  let position = 0
+  while (position < text.length) {
+    const fence = text.indexOf('```', position)
+    const end = fence === -1 ? text.length : fence
+    if (inCode) code += countCodePointsRange(text, position, end)
+    else countPlainRange(text, position, end, totals)
+    if (fence === -1) break
+    inCode = !inCode
+    position = fence + 3
+  }
+  return Math.ceil(
+    totals.latin / 4 + totals.cyrillic / 2.5 + totals.cjk / 1.5 + code / 3 + totals.spaces / 5,
+  )
 }
 
 function estimateJsonTokens(value: unknown): number {

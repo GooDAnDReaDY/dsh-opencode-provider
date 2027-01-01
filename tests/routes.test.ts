@@ -1260,3 +1260,55 @@ test('test route selects the console provider when Go is disabled', async () => 
   assert.ok(adapterCalls.includes('stream:opencode-direct'))
   assert.equal(adapterCalls.some((entry) => entry.includes('opencode-go')), false)
 })
+
+test('state route exposes routing strategy, auto-router and account policy fields', async () => {
+  const now = new Date()
+  const current = now.getUTCHours() * 60 + now.getUTCMinutes()
+  const start = (current + 120) % 1440
+  const clock = (minutes: number): string => {
+    const value = ((minutes % 1440) + 1440) % 1440
+    return `${String(Math.floor(value / 60)).padStart(2, '0')}:${String(value % 60).padStart(2, '0')}`
+  }
+  const schedule = {
+    enabled: true,
+    timezone: 'UTC',
+    days: [0, 1, 2, 3, 4, 5, 6],
+    startTime: clock(start),
+    endTime: clock(start + 60),
+    mode: 'allow',
+  }
+  const { routes } = harness({
+    config: {
+      routingStrategy: 'adaptive_latency',
+      latencyPenaltyThresholdMs: 1234,
+      autoRouter: {
+        enabled: true,
+        fastModel: 'deepseek-v4.1-flash',
+        balancedModel: '',
+        heavyModel: 'deepseek-v4.1-flash-fast',
+        visionModel: '',
+        shortPromptMaxChars: 900,
+        heavyContextMinChars: 18_000,
+        heavyToolsMinCount: 5,
+      },
+      accounts: [{ label: 'backup-acct', apiKeyEnv: 'OPENCODE_API_KEY', tier: 'backup', schedule }],
+    },
+  })
+  const state = await call(routes.get('/dsh-opencode/state')!, { path: '/dsh-opencode/state' })
+  assert.equal(state.status, 200)
+  const body = state.body as Record<string, any>
+  assert.equal(body.config.routingStrategy, 'adaptive_latency')
+  assert.equal(body.config.latencyPenaltyThresholdMs, 1234)
+  assert.equal(body.config.autoRouter.enabled, true)
+  assert.equal(body.config.autoRouter.fastModel, 'deepseek-v4.1-flash')
+  assert.equal(body.config.accounts[0].tier, 'backup')
+  assert.equal(body.config.accounts[0].schedule.startTime, schedule.startTime)
+  const defaultAccount = body.accounts.find((account: any) => account.label === 'default')
+  const backupAccount = body.accounts.find((account: any) => account.label === 'backup-acct')
+  assert.equal(defaultAccount.tier, 'primary')
+  assert.equal(defaultAccount.scheduleActive, true)
+  assert.equal(defaultAccount.ttftP95Ms, null)
+  assert.equal(defaultAccount.errorRate, 0)
+  assert.equal(backupAccount.tier, 'backup')
+  assert.equal(backupAccount.scheduleActive, false)
+})

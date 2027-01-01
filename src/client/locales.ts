@@ -1,3 +1,5 @@
+import { enR4, zhR4 } from './locales-r4.ts'
+
 export const NS = 'settings.opencode'
 
 const en = {
@@ -381,6 +383,7 @@ const en = {
   budgetStatusTitle: 'Budgets',
   routingContextGuard: 'Context guard',
   routingBudgetFallback: 'Budget fallback',
+  ...enR4,
 }
 
 const zh: typeof en = {
@@ -764,6 +767,7 @@ const zh: typeof en = {
   budgetStatusTitle: '预算',
   routingContextGuard: '上下文保护',
   routingBudgetFallback: '预算回退',
+  ...zhR4,
 }
 
 export const dictionaries = { en, zh }

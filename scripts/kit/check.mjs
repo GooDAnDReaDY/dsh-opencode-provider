@@ -118,7 +118,7 @@ function isForbiddenPackPath(file) {
 }
 
 function extractJsonValue(text) {
-  const cands=[text.indexOf('['),text.indexOf('[')].filter(x=>x>=0)
+  const cands=[text.indexOf('{'),text.indexOf('[')].filter(x=>x>=0)
   if(!cands.length) throw new Error('no JSON value in npm pack output')
   const start=Math.min(...cands);const stack=[];let str=false;let esc=false
   for(let i=start;i<text.length;i++){const ch=text[i]

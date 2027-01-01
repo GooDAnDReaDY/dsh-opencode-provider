@@ -101,11 +101,14 @@ graph LR
 - **Budget caps**: optional provider-wide and per-account USD `dailyUsd` / `weeklyUsd` / `sessionUsd` limits; UTC day/week boundaries (Monday 00:00 UTC) and session-scoped counters derived from the persistent request log, so restarts do not reset spend. Soft threshold warns once per period/session; hard cap follows `onHardCap` (`block` → `BUDGET_EXCEEDED`, `rotate_account`, or `fallback_free` to `fallbackModelId`). Unknown-price requests count as `$0` with an `unpricedRequests` marker. `/state` and `/analytics` expose budget status (`ok`/`soft`/`hard`, spend, limit, reset time); deleting or raising a limit applies without restart for the next request.
 - **Concurrency & rate shaper**: optional per-account `maxConcurrentPerAccount` and `maxRpmPerAccount` with FIFO queueing and `queueTimeoutMs` (`QUEUE_TIMEOUT`); queue cancellation via `AbortSignal` is immediate and slots always release after completion, error or cancellation. When the preferred account is busy and another account is free (no pinned restriction), the request routes to the free account without waiting; `0` leaves the path transparent. `/state` reports per-account `inFlight` and `queued`, and `/state.shaper` exposes the full snapshot.
 - **Token estimator & context guard**: fast local heuristic (`system + tools + messages + images`, with separate Latin/Cyrillic/CJK ratios, JSON tool schemas, code blocks and fixed 1024 tokens per image) estimates input utilization before dispatch. `contextGuard.mode` defaults to `warn` (logs a warning with breakdown and records `estimatedInputTokens`, `contextWindow`, `contextUtilizationPct`, `contextBreakdown` in request log; never blocks), `off` disables it, and `auto_upgrade_window` redirects requests at ≥98% utilization to `largeContextModelId` before any network call.
+- **Adaptive account routing**: `routingStrategy` defaults to `weighted` (configured order); `adaptive_latency` scores accounts from an in-memory ring buffer of the last 20 requests per account over a 15-minute window (EWMA TTFT, p50/p95 TTFT, error rate, recency decay) and orders by `baseWeight × latencyFactor × stabilityFactor`. `latencyPenaltyThresholdMs` defaults to 5000; new accounts start neutral, user aborts and queue timeouts do not penalize, non-account request/model errors (for example unsupported-protocol 400s) remain logged without lowering health, pinned accounts and model rules stay respected, and sticky/promoted accounts are kept unless critically degraded. `/state.accounts[]` exposes `ttftP50Ms`, `ttftP95Ms` and `errorRate`, and Settings shows compact health badges.
+- **Account tiers and schedules**: each account can be `primary` (default) or `backup`; backup accounts are attempted only after every primary account is unavailable (cooling, budget-blocked, outside schedule, disabled or failed in this request). Optional `schedule` (`enabled`, IANA `timezone`, `days` 0–6, `startTime`/`endTime` `HH:MM` including overnight windows, `mode` `allow`/`quiet`) filters accounts before dispatch; skipped accounts are logged with reason `outside_schedule`, and an all-outside pool raises `NO_ACCOUNT_IN_SCHEDULE` with the nearest active window. `/state.accounts[]` reports `tier` and `scheduleActive`, and Settings provides role and schedule editors plus status badges. A sticky backup account returns to primary as soon as a primary is available again.
+- **Auto-router `opencode/auto`**: when `autoRouter.enabled` is true, the virtual `opencode/auto` model appears in the catalog and deterministically routes locally without extra network calls: images → `visionModel` (fallback `heavyModel`), large context / many tools / complex-analysis markers → `heavyModel`, short prompt without tools → `fastModel`, otherwise `balancedModel`. Thresholds are `shortPromptMaxChars` (800), `heavyContextMinChars` (32000) and `heavyToolsMinCount` (10); a prompt override such as `@auto:fast`, `[auto=heavy]` or `/auto vision` wins. Request logs record the virtual name (`requestedModel`/`virtualModel`), actual served model, `autoReason` and `autoTier`; tokens/cost are attributed to the actual model and analytics aggregates `autoRoutedRequests`, `autoReasons` and `autoRoutes`. Selected tier models flow through normal account failover and cross-model fallback. When disabled (default), the catalog and routing behavior are unchanged.
 - **Per-account quotas**: each account row shows its own 5-hour / weekly / monthly usage, the active account drives the sidebar and quota panel, and the panel lists every account side by side.
 - **Per-account runway**: estimates time to exhaustion from the average burn rate of each window and marks the first window projected to run out before its reset; approximate because the API exposes only the current percentage and reset time.
 - **Model → account rules**: first matching glob pins a preferred account for that model; the other accounts remain fallbacks if it fails or is cooling.
 - **Per-model overrides**: context window and output cap can be changed per model in Settings; `0` omits the output cap for that model.
-- **Request heatmap** in the quota panel: a Monday-first weekday × hour grid in local time, plus a 24-hour aggregate strip underneath. Selectors switch between all requests, any single model, and any single account. A per-account table shows requests, errors and average latency/TTFT. The adapter appends request metadata `{at, provider, model, purpose?, account, reason, ok, latencyMs, ttftMs?, error?, attempts?, requestedModel?, retryReason?, session?, inputTokens?, outputTokens?, cacheReadTokens?, cacheWriteTokens?, redactedCount?, ruleTypes?, toolSchemaSavedChars?, toolSchemaSavedTokens?, estimatedInputTokens?, contextWindow?, contextUtilizationPct?, contextBreakdown?}` to `~/.dsh/storages/dsh-opencode/requests.jsonl`; no prompt, response, key or detected secret value is stored. Auxiliary `session-title`/`compaction` calls are excluded from the heatmap and exact duplicate records collapse. The log compacts at 2 MB to the newest 5000 lines. Collection starts with this build — the projection cache only has `lastPromptAt`, not per-request timestamps.
+- **Request heatmap** in the quota panel: a Monday-first weekday × hour grid in local time, plus a 24-hour aggregate strip underneath. Selectors switch between all requests, any single model, and any single account. A per-account table shows requests, errors and average latency/TTFT. The adapter appends request metadata `{at, provider, model, purpose?, account, reason, ok, latencyMs, ttftMs?, error?, attempts?, requestedModel?, retryReason?, session?, inputTokens?, outputTokens?, cacheReadTokens?, cacheWriteTokens?, redactedCount?, ruleTypes?, toolSchemaSavedChars?, toolSchemaSavedTokens?, estimatedInputTokens?, contextWindow?, contextUtilizationPct?, contextBreakdown?, virtualModel?, autoReason?, autoTier?}` to `~/.dsh/storages/dsh-opencode/requests.jsonl`; no prompt, response, key or detected secret value is stored. Auxiliary `session-title`/`compaction` calls are excluded from the heatmap and exact duplicate records collapse. The log compacts at 2 MB to the newest 5000 lines. Collection starts with this build — the projection cache only has `lastPromptAt`, not per-request timestamps.
 - **Stable `x-opencode-session`** derived from the durable session id, so retries and every turn of a conversation reuse the same routing key.
 - **Live catalog** from `/v1/models` with a generated `models.dev` fallback.
 - **Proxy modes**: live `proxyMode` (`system`, `direct` or `custom`) controls inference, model discovery and usage checks. `system` follows the host `HTTP_PROXY`/`HTTPS_PROXY` environment; `direct` forces direct connections regardless of proxy environment; `custom` uses `proxyUrl` (HTTP, HTTPS or SOCKS5) with a reusable dispatcher. Default behavior is unchanged: empty `proxyUrl` inherits the host/system proxy and `proxyUrl: ""` does not mean direct; older configs with a non-empty `proxyUrl` remain custom. `proxyUsername` and a password in the credential service add Basic auth for HTTP and SOCKS5; passwords are never returned to the browser. With `system`, `opencode.ai` can also be added to `NO_PROXY` to bypass the host proxy.
@@ -124,7 +127,7 @@ graph LR
 - **Usage by model** from the local session projection cache: sessions and tokens per OpenCode model. Only numeric metadata is read; titles and message content stay local.
 - **On-screen indicators off by default**: All UI badges, buttons and ambient alerts (`usageDisplay` in sidebar footer, `showSwitchNotice` under composer) are initially disabled. Enable them in Settings → OpenCode.
 - **Browser UI**:
-  - **Settings → OpenCode**: key status, paste/import/clear, quota bars, accounts, model allowlist, per-model transport overrides, connection settings, outbound secret redaction with a local pattern test, prompt caching and tool-schema optimization.
+  - **Settings → OpenCode**: key status, paste/import/clear, quota bars, accounts with primary/backup roles, schedules and health badges, model allowlist, per-model transport overrides, connection settings, outbound secret redaction with a local pattern test, prompt caching and tool-schema optimization, routing strategy, auto-router tiers/thresholds, budgets, shaper and context guard.
   - **Sidebar quota card** (`Off` by default; enable in Settings → OpenCode): a ring with the active account and the highest window, then 5-hour / weekly / monthly rows with remaining quota, reset countdown and bars; clicking opens the full quota panel in the center column. The panel scrolls internally, so the heatmap and usage table below the fold stay reachable.
   - **Cost** is shown only by DSH's native cost display; the plugin does not add a second composer pill.
   - Model price badges in the settings page; the OpenCode auth-entry field autocompletes from `auth.json`.
@@ -212,11 +215,16 @@ Open **Settings → OpenCode → Sidebar** and choose **Quota display: Auto / Al
     # maxRpmPerAccount: 0
     # queueTimeoutMs: 30000
     # contextGuard: { mode: warn, warnThresholdPct: 85, largeContextModelId: "" }
+    # routingStrategy: weighted       # weighted | adaptive_latency
+    # latencyPenaltyThresholdMs: 5000
+    # autoRouter: { enabled: false, fastModel: "", balancedModel: "", heavyModel: "", visionModel: "", shortPromptMaxChars: 800, heavyContextMinChars: 32000, heavyToolsMinCount: 10 }
     # contextWindowOverrides: { model-id: 65536 }
     # maxOutputTokens: 32768
     accounts:
       - label: Go #2
         apiKeyEnv: OPENCODE_API_KEY_2
+        # tier: backup
+        # schedule: { enabled: true, timezone: Europe/Moscow, days: [1, 2, 3, 4, 5], startTime: "09:00", endTime: "18:00", mode: allow }
     activeAccount: ''            # label or credential name to pin
 ```
 
@@ -240,6 +248,8 @@ Rotation happens **before any content is streamed**. When the serving key is rej
 Each account row shows the current cooldown (`Invalid key`, `Quota cooldown · 23h`, `Rate limited · 30s`) and its own quota chips. The active marker moves to the first account that is not cooling down. The last account is marked too, so a failed turn explains which key ended it. Quota cooldowns honor the provider's reset (`Retry-After`) when present. The quota panel repeats the numbers in an accounts table, and the sidebar meter uses the active account.
 
 Cooldowns survive restarts: deadlines and reasons are stored in `~/.dsh/storages/dsh-opencode/cooldowns.json` keyed by a SHA-256 fingerprint — raw keys are never written. Expired entries are dropped on load, and the file keeps at most 50 entries.
+
+Accounts may be marked `tier: 'backup'` (default `primary`): backup traffic begins only when every primary is unavailable or failed in the current request, so a reserve key stays unused while a healthy primary exists. Each account can also carry an optional `schedule` (`enabled`, `timezone`, `days`, `startTime`, `endTime`, `mode: allow | quiet`; overnight windows such as `22:00`–`08:00` are supported with the start-day semantics). Outside-schedule accounts are skipped and logged with reason `outside_schedule`; if every account is outside its schedule, the request fails with `NO_ACCOUNT_IN_SCHEDULE` and the nearest active window in both the message and `error.nextActiveAt`. `routingStrategy: 'adaptive_latency'` further reorders accounts by recent TTFT/stability while keeping pinned and model-rule priorities and only breaking sticky preference on critical degradation.
 
 ### Model → account rules
 
@@ -319,6 +329,43 @@ Budgets are evaluated before key dispatch from persistent request-log records. D
 
 The shaper caps concurrent requests and RPM per account with a FIFO queue. A queued request cancels immediately through `AbortSignal`; exceeding `queueTimeoutMs` returns `QUEUE_TIMEOUT` and remains eligible for normal account/model failover. Per-account overrides can be set with `accounts[].maxConcurrentPerAccount` and `accounts[].maxRpmPerAccount`. The context guard estimator is heuristic only: `warn` never blocks a request, while `auto_upgrade_window` redirects at ≥98% estimated window utilization to `largeContextModelId` before dispatch and records the context estimate in the request log.
 
+### Adaptive routing, account tiers, schedules and `opencode/auto`
+
+Configure the release-4 routing controls in **Settings → OpenCode** or YAML:
+
+```yaml
+routingStrategy: adaptive_latency  # weighted (default) | adaptive_latency
+latencyPenaltyThresholdMs: 5000
+autoRouter:
+  enabled: true
+  fastModel: "fast-model-id"
+  balancedModel: "balanced-model-id"
+  heavyModel: "heavy-model-id"
+  visionModel: "vision-model-id"
+  shortPromptMaxChars: 800
+  heavyContextMinChars: 32000
+  heavyToolsMinCount: 10
+accounts:
+  - label: primary-work
+    apiKeyEnv: OPENCODE_API_KEY_1
+  - label: reserve
+    apiKeyEnv: OPENCODE_API_KEY_2
+    tier: backup
+    schedule:
+      enabled: true
+      timezone: Europe/Moscow
+      days: [1, 2, 3, 4, 5]
+      startTime: "09:00"
+      endTime: "18:00"
+      mode: allow
+```
+
+`adaptive_latency` maintains a per-account ring buffer of the last 20 completed requests in a 15-minute window, computing EWMA/p50/p95 TTFT and error rate with recency decay. The effective weight is `baseWeight × latencyFactor × stabilityFactor`; cold accounts start at 1.0 and slow/failing accounts recover as samples decay. Caller aborts and queue timeouts are ignored. Pinned accounts and model rules are never reordered; sticky/promoted accounts stay first unless critically degraded (weight factor ≤ 0.25 or error rate ≥ 50%). Health metrics appear in `/state.accounts[]` (`ttftP50Ms`, `ttftP95Ms`, `errorRate`) and as badges in the account editor.
+
+Tier and schedule rules are applied before account ordering. Backup candidates are appended after primary candidates, so they are attempted only once every primary candidate is exhausted/unavailable, including same-request failover after primary retries. `schedule.days` uses 0 = Sunday … 6 = Saturday and an empty list means every day; for overnight windows the listed day is the start day. `mode: quiet` inverts the window. `/state.accounts[]` exposes `tier` and `scheduleActive`.
+
+With `autoRouter.enabled: true`, the virtual model `opencode/auto` is added to the catalog and routed locally in deterministic O(N) order: prompt override (`@auto:fast`, `[auto=heavy]`, `/auto vision`), image input → `visionModel` (fallback `heavyModel`), heavy context / heavy tool count / complex-analysis markers → `heavyModel`, short prompt with no tools → `fastModel`, otherwise `balancedModel`. The chosen model inherits normal account rotation, model cooldowns and cross-model fallback chains; tokens and cost are attributed to the model that actually served. Request logs record `requestedModel`/`virtualModel`, the actual model, `autoReason` and `autoTier`; analytics adds `autoRoutedRequests`, `autoReasons` and `autoRoutes`. With the feature disabled the catalog and routing are unchanged; requesting `opencode/auto` while disabled fails with `AUTO_ROUTER_DISABLED`.
+
 ### Request heatmap
 
 The quota panel has a **Request heatmap**: rows are Monday–Sunday, columns are local-time hours, and each cell counts calls made through this adapter (including tool-loop steps and `Test connection`). Auxiliary `session-title` and `compaction` calls are excluded, and exact duplicate records collapse; tool-loop steps are separate adapter requests, so one chat message is not necessarily one cell. Hover a cell to see the exact count. A 24-hour strip below the grid aggregates the same window by hour across all days, so the daily shape stays readable even when the grid is sparse. When more than one model or account has traffic, selectors switch the grid and strip to a single model or account; each option shows its total. The data is append-only metadata in `~/.dsh/storages/dsh-opencode/requests.jsonl`; it never includes prompts, responses or keys. Because the local projection cache stores only the last prompt time per session, the heatmap starts collecting with this build and grows as you use the plugin.
@@ -329,10 +376,12 @@ Open **Settings → OpenCode**:
 
 - **Key** — status, paste a new key, import the key OpenCode already stored, clear it, or run a **Test connection** against a chosen model and see the latency and reply.
 - **Quota** — 5-hour, weekly and monthly bars with reset dates, plus warning banners at 80% and 95%.
-- **Accounts** — add extra accounts by credential reference, set each account's key from the page, see whether it is configured, pin one, or return to automatic rotation. **Import all from auth.json** copies every OpenCode key into its own credential ref and adds an account for it; **Check all accounts** refreshes the per-account quota/health rows.
+- **Accounts** — add extra accounts by credential reference, set each account's key from the page, see whether it is configured, pin one, or return to automatic rotation. Each account has a **Primary / Backup** role selector, an optional activity-schedule editor (timezone, weekdays, start/end, allow/quiet mode), current **Active** / **Outside schedule** / **Backup** status badges and compact TTFT/error health badges. **Import all from auth.json** copies every OpenCode key into its own credential ref and adds an account for it; **Check all accounts** refreshes the per-account quota/health rows.
 - **Models** — search, refresh the live catalog, uncheck models to build an allowlist, override the wire transport per model, and see each model's input/output price plus its Go request estimate (`Go 34.7K/5h`). Hover the estimate for the full Go / Go Plus monthly allowance and 5h/week/month request counts; expand **Subscription limits** for a table of every model with both plans.
 - **Model fallback** — enable cross-model fallback, choose the trigger classes and edit primary → fallback chains with cycle and unknown-model validation; inline errors block saving.
 - **Secret redaction** — choose `Off` / `Redact` / `Block`, toggle the composer notification, edit custom regexes and allowlist entries, and run a local pattern test with a preview.
+- **Account routing strategy** — choose `weighted` or `adaptive_latency` and set the TTFT penalty threshold; per-account p95/error badges expose current health.
+- **Auto-router (`opencode/auto`)** — enable the virtual model, choose fast/balanced/heavy/vision target models (configured ids outside the catalog stay selectable), and tune short-prompt/heavy-context/heavy-tools thresholds.
 - **Budgets** — set daily/weekly/session USD limits, soft threshold, hard-cap policy, fallback model and per-account overrides; the quota card shows progress rows when the sidebar card is enabled.
 - **Concurrency & rate shaper** — global and per-account concurrency/RPM limits plus queue timeout; `/state` exposes live `inFlight`/`queued` counters.
 - **Context guard** — `off` / `warn` / `auto_upgrade_window`, warning threshold and a large-context model selector.
@@ -357,9 +406,9 @@ The update is blocked while another update is running, never uses `--force`, and
 
 ## Visual verification
 
-![OpenCode budgets, shaper, context guard and quota panel](media/visual-verification.png)
+![OpenCode: adaptive routing, account tiers, schedules and auto-router](media/visual-verification.png)
 
-Visual verification of the 0.5.60 candidate in the DSH Web test profile (light theme): Budgets with per-account limits, Concurrency and rate shaper, Token estimator & Context Guard settings, and the quota card/quota panel budget progress rows.
+Visual verification of the 0.5.61 candidate in the DSH Web test profile (light theme): account policy with Primary/Active and Backup/Outside schedule states, Account routing strategy (Adaptive latency / 5000 ms), and Auto-router (opencode/auto) tier targets and thresholds.
 
 ## Command
 

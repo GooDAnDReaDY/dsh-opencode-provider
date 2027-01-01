@@ -17,6 +17,7 @@ import {
   type Draft,
 } from './settings-draft.ts'
 import { Field } from './settings-widgets.tsx'
+import { AccountPolicyFields } from './settings-account-policy.tsx'
 import { keyStatusClass, keyStatusLabel } from './settings-labels.ts'
 
 type T = (key: string) => string
@@ -185,6 +186,15 @@ export function AccountsCard({ page }: { page: Record<string, any> }): ReactNode
                   {t('removeAccount')}
                 </button>
               </div>
+              <AccountPolicyFields
+                t={t}
+                account={account}
+                stateAccount={known}
+                onChange={(patch) => {
+                  const accounts = draft.accounts.map((entry: any, i: number) => i === index ? { ...entry, ...patch } : entry)
+                  update({ accounts })
+                }}
+              />
             </div>
           )
         })}
